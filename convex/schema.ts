@@ -83,4 +83,15 @@ export default defineSchema({
 	})
 		.index("by_key", ["key"])
 		.index("by_expiresAt", ["expiresAt"]),
+
+	userTags: defineTable({
+		clerkUserId: v.string(),
+		tag: v.string(),
+		count: v.number(),
+	}).index("by_user_tag", ["clerkUserId", "tag"]),
+
+	userTagState: defineTable({
+		clerkUserId: v.string(),
+		ready: v.boolean(),
+	}).index("by_clerkUserId", ["clerkUserId"]),
 });

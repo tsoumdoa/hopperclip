@@ -1,6 +1,6 @@
 import { addEvent, seedHeat, USAGE_DEBOUNCE_MS, weights } from "./ranking";
 import { mutation, query, type QueryCtx } from "./_generated/server";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import type { SortOrder } from "../src/types/types";
 import { paginationOptsValidator } from "convex/server";
 import { filter } from "convex-helpers/server/filter";
@@ -9,7 +9,6 @@ import {
 	GhCardSchema,
 	ShareLinkUidSchema,
 	StorageKeySchema,
-	UserTag,
 	SortOrderZenum,
 	DEFAULT_SORT_ORDER,
 	normalizeSortOrder,
@@ -20,6 +19,13 @@ import {
 	enqueueUnreferencedObject,
 } from "./storageLifecycle";
 import { deletePostAndReferences } from "./postLifecycle";
+import {
+	canMatchTags,
+	normalizePostTags,
+	readUserTags,
+	syncUserTagsOnPostCreate,
+	syncUserTagsOnPostUpdate,
+} from "./userTags";
 
 const DEFAULT_SHARE_EXPIRY_HOURS = 24 * 7;
 const MAX_SHARE_EXPIRY_HOURS = 24 * 30;
@@ -62,10 +68,11 @@ export const addPost = mutation({
 		const nowMs = Date.now();
 		const now = new Date(nowMs).toISOString();
 		const heat = addEvent(undefined, weights.created, nowMs);
-		return await ctx.db.insert("post", {
+		const tags = normalizePostTags(args.tags);
+		const postId = await ctx.db.insert("post", {
 			name: args.name,
 			description: args.description,
-			tags: [...new Set(args.tags)],
+			tags,
 			clerkUserId: identity.id,
 			bucketUrl,
 			usageCount: 0,
@@ -74,6 +81,8 @@ export const addPost = mutation({
 			dateCreated: now,
 			dateUpdated: now,
 		});
+		await syncUserTagsOnPostCreate(ctx, identity.id, tags, postId);
+		return postId;
 	},
 });
 
@@ -124,10 +133,12 @@ export const updatePost = mutation({
 			tags: args.tags,
 		});
 		const nowMs = Date.now();
+		const nextTags =
+			args.tags !== undefined ? normalizePostTags(args.tags) : undefined;
 		const patch = {
 			...(args.name !== undefined && { name: args.name }),
 			...(args.description !== undefined && { description: args.description }),
-			...(args.tags !== undefined && { tags: [...new Set(args.tags)] }),
+			...(nextTags !== undefined && { tags: nextTags }),
 			dateUpdated: new Date(nowMs).toISOString(),
 			heat: addEvent(seedHeat(post), weights.modified, nowMs),
 			rankDirty: true,
@@ -142,6 +153,14 @@ export const updatePost = mutation({
 			...patch,
 			...(replacing && { bucketUrl, storageMissingSince: undefined }),
 		});
+		if (nextTags !== undefined) {
+			await syncUserTagsOnPostUpdate(
+				ctx,
+				post.clerkUserId,
+				post.tags,
+				nextTags
+			);
+		}
 		if (replacing) {
 			await enqueueUnreferencedObject(ctx, post.clerkUserId, post.bucketUrl);
 		}
@@ -204,6 +223,50 @@ function sortedPosts(ctx: QueryCtx, userId: string, sortOrder: SortOrder) {
 	}
 }
 
+// Strip backend-only ranking/bookkeeping fields from the full-library search
+// payload while preserving the Doc<"post"> public contract for Fuse & GHCard.
+function toClientPost(post: Doc<"post">): Doc<"post"> {
+	return {
+		_id: post._id,
+		_creationTime: post._creationTime,
+		name: post.name,
+		dateCreated: post.dateCreated,
+		dateUpdated: post.dateUpdated,
+		bucketUrl: post.bucketUrl,
+		...(post.description !== undefined && { description: post.description }),
+		...(post.tags !== undefined && { tags: post.tags }),
+		...(post.usageCount !== undefined && { usageCount: post.usageCount }),
+		...(post.activeShareExpiresAt !== undefined && {
+			activeShareExpiresAt: post.activeShareExpiresAt,
+		}),
+	};
+}
+
+export async function readAllPosts(
+	ctx: QueryCtx,
+	userId: string,
+	args: { tags?: string[]; sortOrder?: string }
+): Promise<Doc<"post">[]> {
+	const sortOrder = SortOrderZenum.parse(
+		normalizeSortOrder(args.sortOrder ?? DEFAULT_SORT_ORDER)
+	);
+	const uniqueTags = normalizePostTags(args.tags);
+	if (!(await canMatchTags(ctx, userId, uniqueTags))) return [];
+	const activeTagSet = uniqueTags.length ? new Set(uniqueTags) : null;
+	const posts = await sortedPosts(ctx, userId, sortOrder).collect();
+	const result: Doc<"post">[] = [];
+	for (const post of posts) {
+		if (
+			activeTagSet !== null &&
+			!post.tags?.some((tag) => activeTagSet.has(tag))
+		) {
+			continue;
+		}
+		result.push(toClientPost(post));
+	}
+	return result;
+}
+
 export const getAll = query({
 	args: {
 		tags: v.optional(v.array(v.string())),
@@ -215,17 +278,7 @@ export const getAll = query({
 			throw new Error("Not authenticated");
 		}
 
-		const userId = identity.id;
-		const tags = args.tags ?? [];
-		const sortOrder = SortOrderZenum.parse(
-			normalizeSortOrder(args.sortOrder ?? DEFAULT_SORT_ORDER)
-		);
-
-		const posts = await sortedPosts(ctx, userId, sortOrder).collect();
-
-		if (tags.length === 0) return posts;
-
-		return posts.filter((post) => tags.some((tag) => post.tags?.includes(tag)));
+		return await readAllPosts(ctx, identity.id, args);
 	},
 });
 
@@ -268,34 +321,12 @@ export const getOwnedFile = query({
 
 export const getUserTags = query({
 	args: {},
-	handler: async (ctx, _) => {
+	handler: async (ctx) => {
 		const identity = await ctx.auth.getUserIdentity();
 		if (identity === null || typeof identity.id !== "string") {
 			throw new Error("Not authenticated");
 		}
-		const userId = identity.id;
-		const posts = await ctx.db
-			.query("post")
-			.withIndex("by_clerkUserId", (q) => q.eq("clerkUserId", userId))
-			.collect();
-
-		const counts = posts
-			.flatMap((p) => p.tags ?? [])
-			.reduce<Record<string, number>>((acc, tag) => {
-				acc[tag] = (acc[tag] ?? 0) + 1;
-				return acc;
-			}, {});
-
-		const userTags: UserTag[] = Object.entries(counts).map(([tag, count]) => ({
-			tag,
-			count,
-		}));
-		userTags.sort((a, b) => {
-			if (a.tag < b.tag) return -1;
-			if (a.tag > b.tag) return 1;
-			return 0;
-		});
-		return userTags;
+		return await readUserTags(ctx, identity.id);
 	},
 });
 
