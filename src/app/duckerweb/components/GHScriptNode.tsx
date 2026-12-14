@@ -1,10 +1,10 @@
-import { useEffect, useState } from "react";
-import DOMPurify from "dompurify";
+import { useState } from "react";
 import { Check, Code2, Copy } from "lucide-react";
 import type { GHNodeProps, Port, ScriptData } from "../types/type";
 import { HANDLE_SIZE } from "./constants";
 import { GHHandle } from "./Handle";
 import { runtimePalette } from "../lib/runtime-palette";
+import { useHighlightedCode } from "../lib/use-highlighted-code";
 import {
 	Dialog,
 	DialogContent,
@@ -44,78 +44,10 @@ function getPortTop(port: Port, index: number, count: number) {
 	return `${((index + 1) / (count + 1)) * 100}%`;
 }
 
-const languageLoaders: Record<string, () => Promise<{ default: unknown }>> = {
-	csharp: () => import("shiki/dist/langs/csharp.mjs"),
-	python: () => import("shiki/dist/langs/python.mjs"),
-	vb: () => import("shiki/dist/langs/vb.mjs"),
-};
-
 function ScriptCodeViewer({ script }: { script: ScriptData }) {
-	const [html, setHtml] = useState<string | null>(null);
-
-	const langMap: Record<string, string> = {
-		csharp: "csharp",
-		python: "python",
-		vb: "vb",
-		vbnet: "vb",
-	};
-
-	const lang = script.language
-		? (langMap[script.language.toLowerCase()] ?? script.language.toLowerCase())
-		: "text";
-
-	useEffect(() => {
-		let cancelled = false;
-		setHtml(null);
-
-		void (async () => {
-			try {
-				const { createHighlighter } = await import("shiki/bundle/web");
-				const highlighter = await createHighlighter({
-					themes: ["catppuccin-mocha"],
-					langs: [],
-				});
-
-				let safeLang = "text";
-
-				const loader = languageLoaders[lang];
-				if (loader) {
-					try {
-						const mod = await loader();
-						await highlighter.loadLanguage(
-							mod.default as Parameters<typeof highlighter.loadLanguage>[0]
-						);
-						safeLang = lang;
-					} catch {
-						// fallback to plain text if lang not available
-					}
-				}
-
-				const rendered = highlighter.codeToHtml(script.code, {
-					lang: safeLang,
-					theme: "catppuccin-mocha",
-				});
-
-				if (!cancelled) {
-					setHtml(DOMPurify.sanitize(rendered));
-				}
-			} catch {
-				if (!cancelled) {
-					const escaped = script.code
-						.replaceAll("&", "&amp;")
-						.replaceAll("<", "&lt;")
-						.replaceAll(">", "&gt;")
-						.replaceAll('"', "&quot;")
-						.replaceAll("'", "&#39;");
-					setHtml(DOMPurify.sanitize(`<pre>${escaped}</pre>`));
-				}
-			}
-		})();
-
-		return () => {
-			cancelled = true;
-		};
-	}, [lang, script.code]);
+	// Sanitised with DOMPurify inside the hook; unsupported languages render
+	// as plain text.
+	const html = useHighlightedCode(script.code, script.language);
 
 	return (
 		<div className="max-h-[70vh] max-w-full overflow-auto rounded-lg border border-neutral-800 bg-[#1e1e2e] p-4">

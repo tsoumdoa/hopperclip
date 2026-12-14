@@ -1,7 +1,6 @@
 /// <reference types="vite/client" />
 import { ClerkProvider, useAuth } from "@clerk/tanstack-react-start";
 import { auth } from "@clerk/tanstack-react-start/server";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
 	HeadContent,
 	Link,
@@ -16,6 +15,7 @@ import { ConvexReactClient } from "convex/react";
 import { PostHogProvider } from "@/app/providers/PostHogProvider";
 import { GhXmlCacheProvider } from "@/app/providers/GhXmlCacheProvider";
 import { Toaster } from "@/components/ui/sonner";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import appCss from "@/styles/app.css?url";
 import { env } from "@/env";
 import { useState } from "react";
@@ -107,21 +107,20 @@ function NotFound() {
 }
 
 function RootComponent() {
-	const [queryClient] = useState(() => new QueryClient());
 	const [convex] = useState(() => new ConvexReactClient(env.VITE_CONVEX_URL));
 
 	return (
 		<ClerkProvider appearance={clerkAppearance}>
 			<PostHogProvider>
-				<QueryClientProvider client={queryClient}>
-					<ConvexProviderWithClerk client={convex} useAuth={useAuth}>
-						<RootDocument>
+				<ConvexProviderWithClerk client={convex} useAuth={useAuth}>
+					<RootDocument>
+						<TooltipProvider>
 							<GhXmlCacheProvider>
 								<Outlet />
 							</GhXmlCacheProvider>
-						</RootDocument>
-					</ConvexProviderWithClerk>
-				</QueryClientProvider>
+						</TooltipProvider>
+					</RootDocument>
+				</ConvexProviderWithClerk>
 			</PostHogProvider>
 		</ClerkProvider>
 	);
