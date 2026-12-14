@@ -1,4 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import {
+	useCallback,
+	useEffect,
+	useMemo,
+	useState,
+	type MouseEvent as ReactMouseEvent,
+} from "react";
 import {
 	ReactFlow,
 	Background,
@@ -6,6 +12,7 @@ import {
 	Controls,
 	Panel,
 	useReactFlow,
+	type Edge,
 	type NodeTypes,
 	type EdgeTypes,
 } from "@xyflow/react";
@@ -26,7 +33,57 @@ import { GHScribbleNode } from "./GHScribbleNode";
 import { GHEdge } from "./GHEdge";
 import { GHCanvasOrigin } from "./GHCanvasOrigin";
 import { withPluginHint } from "./GHPluginNode";
-import type { GHFlowCanvasProps } from "../types/type";
+import type { GHFlowCanvasProps, GHNode } from "../types/type";
+
+export const LARGE_GRAPH_NODE_THRESHOLD = 150;
+export const LARGE_GRAPH_EDGE_THRESHOLD = 250;
+
+export function shouldOnlyRenderVisibleElements(
+	nodeCount: number,
+	edgeCount: number
+): boolean {
+	return (
+		nodeCount >= LARGE_GRAPH_NODE_THRESHOLD ||
+		edgeCount >= LARGE_GRAPH_EDGE_THRESHOLD
+	);
+}
+
+export function resolveVisibleEdges(
+	edges: Edge[],
+	revealHiddenWires: boolean,
+	selectedNodeId: string | null
+): Edge[] {
+	let changed = false;
+	const nextEdges = new Array<Edge>(edges.length);
+
+	for (let i = 0; i < edges.length; i += 1) {
+		const edge = edges[i];
+		if (edge.data?.wireStyle !== "hidden") {
+			nextEdges[i] = edge;
+			continue;
+		}
+
+		const isRevealed =
+			revealHiddenWires ||
+			edge.source === selectedNodeId ||
+			edge.target === selectedNodeId;
+		if (edge.data?.isRevealed === isRevealed) {
+			nextEdges[i] = edge;
+			continue;
+		}
+
+		changed = true;
+		nextEdges[i] = {
+			...edge,
+			data: {
+				...edge.data,
+				isRevealed,
+			},
+		};
+	}
+
+	return changed ? nextEdges : edges;
+}
 
 const baseNodeTypes: NodeTypes = {
 	panel: GHPanelNode as NodeTypes[string],
@@ -54,6 +111,18 @@ const edgeTypes: EdgeTypes = {
 	default: GHEdge as EdgeTypes[string],
 };
 
+const DEFAULT_EDGE_OPTIONS = {
+	type: "default",
+} as const;
+
+const FIT_VIEW_OPTIONS = {
+	padding: "8.33%",
+} as const;
+
+const PRO_OPTIONS = {
+	hideAttribution: true,
+} as const;
+
 function FocusOnNode({ focus }: { focus: GHFlowCanvasProps["focus"] }) {
 	const { fitView } = useReactFlow();
 
@@ -73,31 +142,33 @@ function FocusOnNode({ focus }: { focus: GHFlowCanvasProps["focus"] }) {
 export function GHFlowCanvas({ nodes, edges, focus }: GHFlowCanvasProps) {
 	const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
 	const [revealHiddenWires, setRevealHiddenWires] = useState(false);
-	const defaultEdgeOptions = useMemo(
-		() => ({
-			type: "default",
-		}),
-		[]
+
+	useEffect(() => {
+		setSelectedNodeId(null);
+	}, [nodes]);
+
+	const hasHiddenWires = useMemo(
+		() => edges.some((edge) => edge.data?.wireStyle === "hidden"),
+		[edges]
 	);
 	const visibleEdges = useMemo(
 		() =>
-			edges.map((edge) => {
-				const wireStyle = edge.data?.wireStyle;
-				if (wireStyle !== "hidden") return edge;
-
-				return {
-					...edge,
-					data: {
-						...edge.data,
-						isRevealed:
-							revealHiddenWires ||
-							edge.source === selectedNodeId ||
-							edge.target === selectedNodeId,
-					},
-				};
-			}),
-		[edges, revealHiddenWires, selectedNodeId]
+			hasHiddenWires
+				? resolveVisibleEdges(edges, revealHiddenWires, selectedNodeId)
+				: edges,
+		[edges, hasHiddenWires, revealHiddenWires, selectedNodeId]
 	);
+	const onlyRenderVisibleElements = shouldOnlyRenderVisibleElements(
+		nodes.length,
+		edges.length
+	);
+
+	const handleNodeClick = useCallback((_: ReactMouseEvent, node: GHNode) => {
+		setSelectedNodeId(node.id);
+	}, []);
+	const handlePaneClick = useCallback(() => {
+		setSelectedNodeId(null);
+	}, []);
 
 	return (
 		<div className="gh-canvas-container" data-posthog-block>
@@ -106,15 +177,16 @@ export function GHFlowCanvas({ nodes, edges, focus }: GHFlowCanvasProps) {
 				edges={visibleEdges}
 				nodeTypes={nodeTypes}
 				edgeTypes={edgeTypes}
-				defaultEdgeOptions={defaultEdgeOptions}
+				defaultEdgeOptions={DEFAULT_EDGE_OPTIONS}
 				fitView
-				fitViewOptions={{ padding: "8.33%" }}
+				fitViewOptions={FIT_VIEW_OPTIONS}
 				minZoom={0.1}
 				maxZoom={4}
-				proOptions={{ hideAttribution: true }}
+				proOptions={PRO_OPTIONS}
 				forceColorMode="dark"
-				onNodeClick={(_, node) => setSelectedNodeId(node.id)}
-				onPaneClick={() => setSelectedNodeId(null)}
+				onlyRenderVisibleElements={onlyRenderVisibleElements}
+				onNodeClick={handleNodeClick}
+				onPaneClick={handlePaneClick}
 			>
 				<Background
 					variant={BackgroundVariant.Lines}

@@ -1,3 +1,4 @@
+import { writeClipboardText } from "../../utils/copy-xml";
 import { Show, SignUpButton } from "@clerk/tanstack-react-start";
 import { Link } from "@tanstack/react-router";
 import {
@@ -10,11 +11,14 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { normalizeGhXmlForClipboard } from "../../utils/gh-xml";
+import type { Edge } from "@xyflow/react";
 import { GetSharedPost } from "@/types/types";
 import { GhFlowView } from "../../components/gh-flow-view";
 import type { GHNode } from "../../duckerweb/types/type";
-import type { Edge } from "@xyflow/react";
+import {
+	isWorkerAbortError,
+	normalizeGhXmlForClipboardInWorker,
+} from "../../lib/gh-flow-worker";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { PageHeader } from "@/app/components/page-header";
@@ -43,27 +47,102 @@ export default function GhShareCard(props: {
 	decodedXml?: string;
 }) {
 	const [copied, setCopied] = useState(false);
+	const [copying, setCopying] = useState(false);
 	const copiedTimer = useRef<number | undefined>(undefined);
+	const mountedRef = useRef(true);
+	const decodedXmlRef = useRef(props.decodedXml);
+	decodedXmlRef.current = props.decodedXml;
+	const copyControllerRef = useRef<AbortController | null>(null);
+	const normalizedCacheRef = useRef<{
+		source: string;
+		normalized: string;
+	} | null>(null);
 
-	useEffect(() => () => window.clearTimeout(copiedTimer.current), []);
+	useEffect(() => {
+		mountedRef.current = true;
+		return () => {
+			mountedRef.current = false;
+			window.clearTimeout(copiedTimer.current);
+			copyControllerRef.current?.abort();
+			copyControllerRef.current = null;
+		};
+	}, []);
+
+	useEffect(() => {
+		copyControllerRef.current?.abort();
+		copyControllerRef.current = null;
+		setCopying(false);
+		if (
+			normalizedCacheRef.current &&
+			normalizedCacheRef.current.source !== props.decodedXml
+		) {
+			normalizedCacheRef.current = null;
+		}
+	}, [props.decodedXml]);
 
 	const handleCopy = async () => {
-		if (!props.decodedXml) return;
+		const sourceXml = props.decodedXml;
+		if (!sourceXml || copying) return;
+
+		copyControllerRef.current?.abort();
+		const controller = new AbortController();
+		copyControllerRef.current = controller;
+
+		const cached =
+			normalizedCacheRef.current?.source === sourceXml
+				? normalizedCacheRef.current.normalized
+				: null;
+
 		try {
-			await navigator.clipboard.writeText(
-				normalizeGhXmlForClipboard(props.decodedXml)
-			);
+			if (cached !== null) {
+				await navigator.clipboard.writeText(cached);
+			} else {
+				setCopying(true);
+				await writeClipboardText(
+					normalizeGhXmlForClipboardInWorker(sourceXml, {
+						signal: controller.signal,
+					}).then((normalized) => {
+						if (
+							controller.signal.aborted ||
+							!mountedRef.current ||
+							decodedXmlRef.current !== sourceXml
+						)
+							throw new DOMException("Copy cancelled", "AbortError");
+						normalizedCacheRef.current = { source: sourceXml, normalized };
+						return normalized;
+					})
+				);
+			}
+
+			if (!mountedRef.current || decodedXmlRef.current !== sourceXml) return;
+
 			toast.success("Copied — paste into Grasshopper with Ctrl+V");
 			setCopied(true);
 			window.clearTimeout(copiedTimer.current);
 			copiedTimer.current = window.setTimeout(() => setCopied(false), 2000);
-		} catch {
+		} catch (error) {
+			if (
+				!mountedRef.current ||
+				decodedXmlRef.current !== sourceXml ||
+				isWorkerAbortError(error)
+			) {
+				return;
+			}
 			toast.error("Failed to copy GhXml", {
 				action: {
 					label: "Retry",
-					onClick: () => handleCopy(),
+					onClick: () => {
+						void handleCopy();
+					},
 				},
 			});
+		} finally {
+			if (copyControllerRef.current === controller) {
+				copyControllerRef.current = null;
+			}
+			if (mountedRef.current) {
+				setCopying(false);
+			}
 		}
 	};
 
@@ -92,8 +171,8 @@ export default function GhShareCard(props: {
 
 	const { post, expiryDate } = props.sharedPost;
 	const tags = post.tags ?? [];
-	const copyDisabled = !props.decodedXml;
-	const copyPending = copyDisabled && props.flowLoading;
+	const copyDisabled = !props.decodedXml || copying;
+	const copyPending = (!props.decodedXml && props.flowLoading) || copying;
 	const CopyIcon = copyPending ? Loader2 : copied ? Check : Copy;
 
 	return (
@@ -130,7 +209,7 @@ export default function GhShareCard(props: {
 						<TooltipTrigger asChild>
 							<Button
 								type="button"
-								onClick={() => handleCopy()}
+								onClick={() => void handleCopy()}
 								disabled={copyDisabled}
 								className={cn(copied && "bg-green-300/15 text-green-300")}
 							>
