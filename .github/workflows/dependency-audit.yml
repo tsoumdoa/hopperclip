@@ -1,0 +1,158 @@
+# Repeatable dependency audit. See docs/audit.md for what each step checks and
+# how to run the same commands locally.
+name: Dependency audit
+
+on:
+  schedule:
+    # Weekly, Monday 06:17 UTC (off the hour to avoid scheduler congestion).
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - "parser/sand/package.json"
+      - "parser/sand/bun.lock"
+      - ".github/workflows/dependency-audit.yml"
+  push:
+    branches: [main]
+    paths:
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - "parser/sand/package.json"
+      - "parser/sand/bun.lock"
+      - ".github/workflows/dependency-audit.yml"
+
+# No token scopes by default; each job asks only for what it needs.
+permissions: {}
+
+concurrency:
+  group: dependency-audit-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Fail the run on advisories at or above this severity. Lower findings are
+  # still listed in the report artifact.
+  AUDIT_LEVEL: high
+  # Bun version used for parser/sand. Keep in step with docs/audit.md.
+  BUN_VERSION: "1.3.3"
+
+jobs:
+  pnpm:
+    name: pnpm (app)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Version comes from "packageManager" in package.json. pnpm 12 ships a
+      # native executable, so Node.js is not needed for these commands.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      # Everything below reads pnpm-lock.yaml; nothing is installed and no
+      # dependency lifecycle scripts run.
+      - name: Verify the manifest matches the lockfile
+        run: pnpm install --frozen-lockfile --lockfile-only --ignore-scripts
+
+      - name: Write inventory and reports
+        if: always()
+        run: |
+          mkdir -p audit-report
+          {
+            echo "pnpm $(pnpm --version)"
+            echo "commit ${GITHUB_SHA}"
+          } > audit-report/pnpm-tools.txt
+          pnpm ls --depth 0 --lockfile-only > audit-report/pnpm-direct.txt
+          pnpm ls --depth 0 --lockfile-only --json > audit-report/pnpm-direct.json
+          pnpm ls --depth Infinity --lockfile-only --parseable > audit-report/pnpm-all.txt
+          pnpm audit --json > audit-report/pnpm-audit.json || true
+          # pnpm outdated exits 1 when anything is outdated; that is informational.
+          pnpm outdated --format json > audit-report/pnpm-outdated.json || true
+          {
+            echo "## pnpm (app)"
+            echo
+            echo "\`$(head -1 audit-report/pnpm-tools.txt)\`, $(wc -l < audit-report/pnpm-all.txt) resolved package paths."
+            echo
+            echo "<details><summary>Outdated direct dependencies</summary>"
+            echo
+            echo '```'
+            pnpm outdated --no-table || true
+            echo '```'
+            echo "</details>"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Audit (fails at ${{ env.AUDIT_LEVEL }} or above)
+        run: pnpm audit --audit-level="$AUDIT_LEVEL"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: dependency-audit-pnpm
+          path: audit-report/
+          retention-days: 30
+          if-no-files-found: warn
+
+  bun:
+    name: Bun (parser/sand)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: parser/sand
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      # The install is only for `bun pm ls` and `bun outdated`. It must match
+      # bun.lock exactly and never runs dependency lifecycle scripts.
+      - name: Install from lockfile (no scripts)
+        run: bun install --frozen-lockfile --ignore-scripts
+
+      - name: Write inventory and reports
+        if: always()
+        run: |
+          mkdir -p audit-report
+          {
+            echo "bun $(bun --version)"
+            echo "commit ${GITHUB_SHA}"
+          } > audit-report/bun-tools.txt
+          bun pm ls > audit-report/bun-direct.txt
+          bun pm ls --all > audit-report/bun-all.txt
+          bun audit --json > audit-report/bun-audit.json || true
+          bun outdated > audit-report/bun-outdated.txt 2>&1 || true
+          {
+            echo "## Bun (parser/sand)"
+            echo
+            echo "\`$(head -1 audit-report/bun-tools.txt)\`"
+            echo
+            echo "<details><summary>Outdated dependencies</summary>"
+            echo
+            echo '```'
+            cat audit-report/bun-outdated.txt
+            echo '```'
+            echo "</details>"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Audit (fails at ${{ env.AUDIT_LEVEL }} or above)
+        run: bun audit --audit-level="$AUDIT_LEVEL"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: dependency-audit-bun
+          path: parser/sand/audit-report/
+          retention-days: 30
+          if-no-files-found: warn
