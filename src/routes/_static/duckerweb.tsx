@@ -16,7 +16,7 @@ import type { ViewMode } from "@/app/duckerweb/types/type";
 import { cn } from "@/lib/utils";
 import { useCallback } from "react";
 import { toast } from "sonner";
-import { normalizeGhXmlForClipboard } from "@/app/utils/gh-xml";
+import { copyXml } from "@/app/utils/copy-xml";
 import { useNativeGhXmlPaste } from "@/app/hooks/use-native-gh-xml-paste";
 import { resolveDuckerwebPasteTarget } from "@/app/duckerweb/hooks/use-duckerweb-state";
 
@@ -81,9 +81,7 @@ function DuckerWebPage() {
 	const handleCopyGhXml = async () => {
 		if (!state.xmlData || !state.isValidXml) return;
 		try {
-			await navigator.clipboard.writeText(
-				normalizeGhXmlForClipboard(state.xmlData)
-			);
+			await copyXml(state.xmlData);
 			toast.success("GhXml copied — paste into Grasshopper");
 		} catch {
 			toast.error(
