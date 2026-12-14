@@ -16,14 +16,13 @@ function TooltipProvider({
 	);
 }
 
+// Tooltips share the single TooltipProvider mounted in the root route, so
+// hovering between adjacent tooltips skips the open delay and we avoid one
+// provider per tooltip.
 function Tooltip({
 	...props
 }: React.ComponentProps<typeof TooltipPrimitive.Root>) {
-	return (
-		<TooltipProvider>
-			<TooltipPrimitive.Root data-slot="tooltip" {...props} />
-		</TooltipProvider>
-	);
+	return <TooltipPrimitive.Root data-slot="tooltip" {...props} />;
 }
 
 function TooltipTrigger({
