@@ -117,3 +117,22 @@ clipboard confirmation, and Open to the first responsive canvas. Check
 clearing search after five pages and closing a large graph during loading.
 Report median and p95 across at least 20 runs per case. Share only durations
 and size bands. Raw traces may contain private snippet text and URLs.
+
+## Rolling out tag counts
+
+Deploy the Convex schema and functions together. New libraries initialize
+counts on the first saved card. Existing libraries keep computing exact counts
+from posts until the index is ready. To populate them, select the intended
+deployment and run the internal mutation once after deployment.
+
+```sh
+pnpm exec convex run ghInternalMutation:backfillUserTags '{}'
+```
+
+The job schedules its continuation and skips ready libraries. Each mutation
+rebuilds at most one library atomically. Libraries over 2,000 posts or 3,000
+distinct tags stay on the original query path if uninitialized. The job skips
+them without writing partial totals. After manual post edits or a rollback to
+older writers, run the mutation with `force` set to true to reconcile counts.
+An optional `clerkUserId` limits the repair to one library. Check the mutation
+results and scheduled jobs for skipped or failed rebuilds.
