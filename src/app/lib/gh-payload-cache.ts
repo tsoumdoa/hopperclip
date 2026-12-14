@@ -1,6 +1,7 @@
 export const GH_CACHE_BUDGET = 25 * 1024 * 1024;
 export const GH_CACHE_MAX_AGE = 7 * 24 * 60 * 60 * 1000;
 export const GH_CACHE_DATABASE = "hopperclip-gh-payloads-v1";
+export const GH_CACHE_DB_VERSION = 2;
 
 type CacheState = {
 	id: "state";
@@ -9,7 +10,7 @@ type CacheState = {
 	bytes: number;
 };
 
-type CachedFile = {
+type CachedEntry = {
 	key: string;
 	scope: string;
 	postId: string;
@@ -18,10 +19,35 @@ type CachedFile = {
 	lastUsedAt: number;
 	checksum: string;
 	accountedBytes: number;
+};
+
+type CachedBlob = {
+	key: string;
+	payload: ArrayBuffer;
+};
+
+export type CachedFile = CachedEntry & {
 	payload: ArrayBuffer;
 };
 
 export type CacheLease = { scope: string; epoch: number };
+
+export type CachePeekResult = {
+	lease: CacheLease;
+	file: CachedFile | null;
+	expired: boolean;
+	orphan: boolean;
+};
+
+type StoreName = "entries" | "files" | "meta";
+
+function cacheKey(scope: string, postId: string, bucketKey: string): string {
+	return JSON.stringify([scope, postId, bucketKey]);
+}
+
+function isExpiredEntry(entry: CachedEntry, now: number): boolean {
+	return entry.storedAt > now || now - entry.storedAt >= GH_CACHE_MAX_AGE;
+}
 
 function request<T>(value: IDBRequest<T>): Promise<T> {
 	return new Promise((resolve, reject) => {
@@ -43,20 +69,47 @@ export class GhPayloadCache {
 	private open(): Promise<IDBDatabase> {
 		if (this.connection) return this.connection;
 		this.connection = new Promise<IDBDatabase>((resolve, reject) => {
-			const opening = this.factory().open(GH_CACHE_DATABASE, 1);
+			const opening = this.factory().open(
+				GH_CACHE_DATABASE,
+				GH_CACHE_DB_VERSION
+			);
 			let abandoned = false;
 			const timer = setTimeout(() => {
 				abandoned = true;
 				reject(new Error("Local cache is unavailable"));
 			}, 1000);
-			opening.onupgradeneeded = () => {
-				const files = opening.result.createObjectStore("files", {
-					keyPath: "key",
-				});
-				files.createIndex("post", ["scope", "postId"]);
-				files.createIndex("lastUsedAt", "lastUsedAt");
-				files.createIndex("storedAt", "storedAt");
-				opening.result.createObjectStore("meta", { keyPath: "id" });
+			opening.onupgradeneeded = (event) => {
+				const db = opening.result;
+				if (event.oldVersion < 2) {
+					// v2 splits mutable LRU/expiry metadata (`entries`) from immutable blobs (`files`)
+					// so cache hits never rewrite payloads. Cached data is disposable, so reset cleanly.
+					if (db.objectStoreNames.contains("files")) {
+						db.deleteObjectStore("files");
+					}
+					if (db.objectStoreNames.contains("entries")) {
+						db.deleteObjectStore("entries");
+					}
+					db.createObjectStore("files", { keyPath: "key" });
+					const entries = db.createObjectStore("entries", { keyPath: "key" });
+					entries.createIndex("post", ["scope", "postId"]);
+					entries.createIndex("lastUsedAt", "lastUsedAt");
+					entries.createIndex("storedAt", "storedAt");
+					if (!db.objectStoreNames.contains("meta")) {
+						db.createObjectStore("meta", { keyPath: "id" });
+					} else if (opening.transaction) {
+						const meta = opening.transaction.objectStore("meta");
+						const existing = meta.get("state");
+						existing.onsuccess = () => {
+							const state = existing.result as CacheState | undefined;
+							if (!state) return;
+							meta.put({
+								...state,
+								epoch: state.epoch + 1,
+								bytes: 0,
+							} satisfies CacheState);
+						};
+					}
+				}
 			};
 			opening.onerror = () => {
 				clearTimeout(timer);
@@ -86,11 +139,12 @@ export class GhPayloadCache {
 	}
 
 	private async transaction<T>(
+		stores: readonly StoreName[],
 		mode: IDBTransactionMode,
-		action: (files: IDBObjectStore, meta: IDBObjectStore) => Promise<T>
+		action: (tx: IDBTransaction) => Promise<T>
 	): Promise<T> {
 		const db = await this.open();
-		const tx = db.transaction(["files", "meta"], mode);
+		const tx = db.transaction([...stores], mode);
 		return new Promise<T>((resolve, reject) => {
 			let result: T;
 			let failure: unknown;
@@ -100,7 +154,7 @@ export class GhPayloadCache {
 			tx.onerror = () => {
 				/* onabort handles request errors. */
 			};
-			void action(tx.objectStore("files"), tx.objectStore("meta")).then(
+			void action(tx).then(
 				(value) => {
 					result = value;
 				},
@@ -118,7 +172,7 @@ export class GhPayloadCache {
 
 	private async state(meta: IDBObjectStore): Promise<CacheState> {
 		return (
-			(await request(meta.get("state"))) ?? {
+			(await request<CacheState | undefined>(meta.get("state"))) ?? {
 				id: "state",
 				scope: null,
 				epoch: 0,
@@ -129,44 +183,156 @@ export class GhPayloadCache {
 
 	private async remove(
 		cursorRequest: IDBRequest<IDBCursorWithValue | null>,
+		files: IDBObjectStore,
 		state: CacheState,
 		until = () => false
 	): Promise<void> {
 		let cursor = await request(cursorRequest);
 		while (cursor && !until()) {
-			const file = cursor.value as CachedFile;
-			state.bytes = Math.max(0, state.bytes - file.accountedBytes);
+			const entry = cursor.value as CachedEntry;
+			state.bytes = Math.max(0, state.bytes - entry.accountedBytes);
 			await request(cursor.delete());
+			await request(files.delete(entry.key));
 			cursor.continue();
 			cursor = await request(cursorRequest);
 		}
 	}
 
 	async activate(scope: string | null): Promise<void> {
-		await this.transaction("readwrite", async (files, meta) => {
-			const state = await this.state(meta);
-			if (state.scope !== scope) {
-				await request(files.clear());
-				state.scope = scope;
-				state.epoch++;
-				state.bytes = 0;
-			} else {
-				await this.remove(
-					files
-						.index("storedAt")
-						.openCursor(IDBKeyRange.upperBound(this.now() - GH_CACHE_MAX_AGE)),
-					state
-				);
+		await this.transaction(
+			["entries", "files", "meta"],
+			"readwrite",
+			async (tx) => {
+				const entries = tx.objectStore("entries");
+				const files = tx.objectStore("files");
+				const meta = tx.objectStore("meta");
+				const state = await this.state(meta);
+				if (state.scope !== scope) {
+					await request(entries.clear());
+					await request(files.clear());
+					state.scope = scope;
+					state.epoch++;
+					state.bytes = 0;
+				} else {
+					await this.remove(
+						entries
+							.index("storedAt")
+							.openCursor(
+								IDBKeyRange.upperBound(this.now() - GH_CACHE_MAX_AGE)
+							),
+						files,
+						state
+					);
+				}
+				await request(meta.put(state));
 			}
-			await request(meta.put(state));
-		});
+		);
 	}
 
 	async lease(scope: string): Promise<CacheLease | null> {
-		return this.transaction("readonly", async (_, meta) => {
-			const state = await this.state(meta);
+		return this.transaction(["meta"], "readonly", async (tx) => {
+			const state = await this.state(tx.objectStore("meta"));
 			return state.scope === scope ? { scope, epoch: state.epoch } : null;
 		});
+	}
+
+	/**
+	 * Side-effect-free readonly lookup that returns both the active lease and
+	 * cached payload (if present and unexpired) in a single transaction.
+	 */
+	async peek(
+		scope: string,
+		postId: string,
+		bucketKey: string
+	): Promise<CachePeekResult | null> {
+		return this.transaction(
+			["entries", "files", "meta"],
+			"readonly",
+			async (tx) => {
+				const state = await this.state(tx.objectStore("meta"));
+				if (state.scope !== scope) return null;
+				const lease: CacheLease = { scope, epoch: state.epoch };
+				const key = cacheKey(scope, postId, bucketKey);
+				const entry = await request<CachedEntry | undefined>(
+					tx.objectStore("entries").get(key)
+				);
+				if (!entry) {
+					return { lease, file: null, expired: false, orphan: false };
+				}
+				if (isExpiredEntry(entry, this.now())) {
+					return { lease, file: null, expired: true, orphan: false };
+				}
+				const blob = await request<CachedBlob | undefined>(
+					tx.objectStore("files").get(key)
+				);
+				if (!blob) {
+					return { lease, file: null, expired: false, orphan: true };
+				}
+				return {
+					lease,
+					file: { ...entry, payload: blob.payload },
+					expired: false,
+					orphan: false,
+				};
+			}
+		);
+	}
+
+	/** Updates LRU metadata only without reading or rewriting the payload blob. */
+	async touch(
+		lease: CacheLease,
+		postId: string,
+		bucketKey: string
+	): Promise<boolean> {
+		return this.transaction(["entries", "meta"], "readwrite", async (tx) => {
+			const meta = tx.objectStore("meta");
+			const state = await this.state(meta);
+			if (state.scope !== lease.scope || state.epoch !== lease.epoch)
+				return false;
+			const entries = tx.objectStore("entries");
+			const key = cacheKey(lease.scope, postId, bucketKey);
+			const entry = await request<CachedEntry | undefined>(entries.get(key));
+			if (!entry) return false;
+			const now = this.now();
+			if (isExpiredEntry(entry, now)) return false;
+			if (entry.lastUsedAt !== now) {
+				entry.lastUsedAt = now;
+				await request(entries.put(entry));
+			}
+			return true;
+		});
+	}
+
+	/** Fenced cleanup for an expired or orphaned entry discovered during a readonly peek. */
+	async evictExpired(
+		lease: CacheLease,
+		postId: string,
+		bucketKey: string
+	): Promise<boolean> {
+		return this.transaction(
+			["entries", "files", "meta"],
+			"readwrite",
+			async (tx) => {
+				const meta = tx.objectStore("meta");
+				const state = await this.state(meta);
+				if (state.scope !== lease.scope || state.epoch !== lease.epoch)
+					return false;
+				const entries = tx.objectStore("entries");
+				const files = tx.objectStore("files");
+				const key = cacheKey(lease.scope, postId, bucketKey);
+				const entry = await request<CachedEntry | undefined>(entries.get(key));
+				if (!entry) return false;
+				const expired = isExpiredEntry(entry, this.now());
+				const hasBlob =
+					!expired && (await request(files.getKey(key))) !== undefined;
+				if (!expired && hasBlob) return false;
+				await request(entries.delete(key));
+				await request(files.delete(key));
+				state.bytes = Math.max(0, state.bytes - entry.accountedBytes);
+				await request(meta.put(state));
+				return true;
+			}
+		);
 	}
 
 	async read(
@@ -174,26 +340,41 @@ export class GhPayloadCache {
 		postId: string,
 		bucketKey: string
 	): Promise<CachedFile | null> {
-		return this.transaction("readwrite", async (files, meta) => {
-			const state = await this.state(meta);
-			if (state.scope !== lease.scope || state.epoch !== lease.epoch)
-				return null;
-			const key = JSON.stringify([lease.scope, postId, bucketKey]);
-			const file: CachedFile | undefined = await request(files.get(key));
-			if (!file) return null;
-			if (
-				file.storedAt > this.now() ||
-				this.now() - file.storedAt >= GH_CACHE_MAX_AGE
-			) {
-				await request(files.delete(key));
-				state.bytes = Math.max(0, state.bytes - file.accountedBytes);
-				await request(meta.put(state));
-				return null;
+		return this.transaction(
+			["entries", "files", "meta"],
+			"readwrite",
+			async (tx) => {
+				const entries = tx.objectStore("entries");
+				const files = tx.objectStore("files");
+				const meta = tx.objectStore("meta");
+				const state = await this.state(meta);
+				if (state.scope !== lease.scope || state.epoch !== lease.epoch)
+					return null;
+				const key = cacheKey(lease.scope, postId, bucketKey);
+				const entry = await request<CachedEntry | undefined>(entries.get(key));
+				if (!entry) return null;
+				const now = this.now();
+				if (isExpiredEntry(entry, now)) {
+					await request(entries.delete(key));
+					await request(files.delete(key));
+					state.bytes = Math.max(0, state.bytes - entry.accountedBytes);
+					await request(meta.put(state));
+					return null;
+				}
+				const blob = await request<CachedBlob | undefined>(files.get(key));
+				if (!blob) {
+					await request(entries.delete(key));
+					state.bytes = Math.max(0, state.bytes - entry.accountedBytes);
+					await request(meta.put(state));
+					return null;
+				}
+				if (entry.lastUsedAt !== now) {
+					entry.lastUsedAt = now;
+					await request(entries.put(entry));
+				}
+				return { ...entry, payload: blob.payload };
 			}
-			file.lastUsedAt = this.now();
-			await request(files.put(file));
-			return file;
-		});
+		);
 	}
 
 	async write(
@@ -203,51 +384,79 @@ export class GhPayloadCache {
 		payload: ArrayBuffer,
 		checksum: string
 	): Promise<boolean> {
+		const now = this.now();
 		const metadata = {
-			key: JSON.stringify([lease.scope, postId, bucketKey]),
+			key: cacheKey(lease.scope, postId, bucketKey),
 			scope: lease.scope,
 			postId,
 			bucketKey,
 			checksum,
-			storedAt: this.now(),
-			lastUsedAt: this.now(),
+			storedAt: now,
+			lastUsedAt: now,
 		};
 		const accountedBytes =
 			payload.byteLength +
 			new TextEncoder().encode(JSON.stringify(metadata)).byteLength +
 			1024;
 		if (accountedBytes > this.budget) return false;
-		return this.transaction("readwrite", async (files, meta) => {
-			const state = await this.state(meta);
-			if (state.scope !== lease.scope || state.epoch !== lease.epoch)
-				return false;
-			await this.remove(
-				files
-					.index("storedAt")
-					.openCursor(IDBKeyRange.upperBound(this.now() - GH_CACHE_MAX_AGE)),
-				state
-			);
-			// A concurrent tab may have already saved this version. Do not extend its TTL.
-			if (await request(files.get(metadata.key))) {
+		return this.transaction(
+			["entries", "files", "meta"],
+			"readwrite",
+			async (tx) => {
+				const entries = tx.objectStore("entries");
+				const files = tx.objectStore("files");
+				const meta = tx.objectStore("meta");
+				const state = await this.state(meta);
+				if (state.scope !== lease.scope || state.epoch !== lease.epoch)
+					return false;
+				const currentNow = this.now();
+				await this.remove(
+					entries
+						.index("storedAt")
+						.openCursor(IDBKeyRange.upperBound(currentNow - GH_CACHE_MAX_AGE)),
+					files,
+					state
+				);
+				// A concurrent tab may have already saved this version. Do not extend its TTL.
+				const existing = await request<CachedEntry | undefined>(
+					entries.get(metadata.key)
+				);
+				if (existing) {
+					const usable =
+						!isExpiredEntry(existing, currentNow) &&
+						(await request(files.getKey(metadata.key))) !== undefined;
+					if (usable) {
+						await request(meta.put(state));
+						return true;
+					}
+					await request(entries.delete(metadata.key));
+					await request(files.delete(metadata.key));
+					state.bytes = Math.max(0, state.bytes - existing.accountedBytes);
+				}
+				await this.remove(
+					entries
+						.index("post")
+						.openCursor(IDBKeyRange.only([lease.scope, postId])),
+					files,
+					state
+				);
+				await this.remove(
+					entries.index("lastUsedAt").openCursor(),
+					files,
+					state,
+					() => state.bytes + accountedBytes <= this.budget
+				);
+				await request(
+					entries.put({ ...metadata, accountedBytes } satisfies CachedEntry)
+				);
+				await request(
+					files.put({ key: metadata.key, payload } satisfies CachedBlob)
+				);
+				state.bytes += accountedBytes;
 				await request(meta.put(state));
 				return true;
 			}
-			await this.remove(
-				files.index("post").openCursor(IDBKeyRange.only([lease.scope, postId])),
-				state
-			);
-			await this.remove(
-				files.index("lastUsedAt").openCursor(),
-				state,
-				() => state.bytes + accountedBytes <= this.budget
-			);
-			await request(
-				files.put({ ...metadata, payload, accountedBytes } satisfies CachedFile)
-			);
-			state.bytes += accountedBytes;
-			await request(meta.put(state));
-			return true;
-		});
+		);
 	}
 
 	async invalidate(
@@ -255,26 +464,35 @@ export class GhPayloadCache {
 		postId?: string,
 		expectedEpoch?: number
 	): Promise<CacheLease | null> {
-		return this.transaction("readwrite", async (files, meta) => {
-			const state = await this.state(meta);
-			if (
-				state.scope !== scope ||
-				(expectedEpoch !== undefined && state.epoch !== expectedEpoch)
-			)
-				return null;
-			state.epoch++;
-			if (postId) {
-				await this.remove(
-					files.index("post").openCursor(IDBKeyRange.only([scope, postId])),
-					state
-				);
-			} else {
-				await request(files.clear());
-				state.bytes = 0;
+		return this.transaction(
+			["entries", "files", "meta"],
+			"readwrite",
+			async (tx) => {
+				const entries = tx.objectStore("entries");
+				const files = tx.objectStore("files");
+				const meta = tx.objectStore("meta");
+				const state = await this.state(meta);
+				if (
+					state.scope !== scope ||
+					(expectedEpoch !== undefined && state.epoch !== expectedEpoch)
+				)
+					return null;
+				state.epoch++;
+				if (postId) {
+					await this.remove(
+						entries.index("post").openCursor(IDBKeyRange.only([scope, postId])),
+						files,
+						state
+					);
+				} else {
+					await request(entries.clear());
+					await request(files.clear());
+					state.bytes = 0;
+				}
+				await request(meta.put(state));
+				return { scope, epoch: state.epoch };
 			}
-			await request(meta.put(state));
-			return { scope, epoch: state.epoch };
-		});
+		);
 	}
 
 	close(): void {

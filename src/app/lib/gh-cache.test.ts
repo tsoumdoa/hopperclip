@@ -1,12 +1,15 @@
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { GhClipboardNormalizationCache } from "./gh-clipboard-cache";
 import {
 	GH_CACHE_DATABASE,
+	GH_CACHE_DB_VERSION,
 	GH_CACHE_MAX_AGE,
 	GhPayloadCache,
 } from "./gh-payload-cache";
 import { GhXmlClient, type GhDownload } from "./gh-xml-client";
 import { compress } from "../utils/gzip";
+import { normalizeGhXmlForClipboard } from "../utils/gh-xml";
 
 const scope = JSON.stringify(["deployment", "alice"]);
 const target = { postId: "card", bucketKey: "file-v1" };
@@ -47,7 +50,10 @@ async function lease(cache: GhPayloadCache) {
 	return value;
 }
 
-function reader(cache: GhPayloadCache) {
+function reader(
+	cache: GhPayloadCache,
+	normalizeClipboard?: (xml: string) => string | Promise<string>
+) {
 	const descriptor: GhDownload = {
 		...target,
 		userId: "alice",
@@ -55,7 +61,13 @@ function reader(cache: GhPayloadCache) {
 	};
 	const resolve = vi.fn(async () => descriptor as GhDownload | null);
 	const download = vi.fn<typeof fetch>(async () => new Response(compress(xml)));
-	const client = new GhXmlClient("deployment", resolve, cache, download);
+	const client = new GhXmlClient(
+		"deployment",
+		resolve,
+		cache,
+		download,
+		normalizeClipboard
+	);
 	client.setUser("alice");
 	return { client, resolve, download, descriptor };
 }
@@ -378,11 +390,17 @@ describe("verified cache reads", () => {
 		});
 		const first = reader(denied);
 		expect(await first.client.read(target)).toBe(xml);
+
 		const { cache } = fixture();
-		vi.spyOn(cache, "read").mockImplementationOnce(() => new Promise(() => {}));
 		const second = reader(cache);
+		// Warm the cache first so the stalled peek truly exercises fallback on a warm entry.
 		expect(await second.client.read(target)).toBe(xml);
+		await waitForStored(cache);
 		expect(second.download).toHaveBeenCalledTimes(1);
+
+		vi.spyOn(cache, "peek").mockImplementationOnce(() => new Promise(() => {}));
+		expect(await second.client.read(target)).toBe(xml);
+		expect(second.download).toHaveBeenCalledTimes(2);
 		cache.close();
 	});
 
@@ -423,7 +441,7 @@ describe("verified cache reads", () => {
 		await client.read(target);
 		await waitForStored(cache);
 		await new Promise<void>((resolve, reject) => {
-			const opening = factory.open(GH_CACHE_DATABASE, 1);
+			const opening = factory.open(GH_CACHE_DATABASE, GH_CACHE_DB_VERSION);
 			opening.onerror = () => reject(opening.error);
 			opening.onsuccess = () => {
 				const db = opening.result;
@@ -453,5 +471,485 @@ describe("verified cache reads", () => {
 		expect(await client.read(target)).toBe(xml);
 		expect(download).toHaveBeenCalledTimes(2);
 		cache.close();
+	});
+});
+
+describe("warm performance, blob immutability, and race safety", () => {
+	test("warm reads and touches never rewrite payload blobs while still updating LRU recency", async () => {
+		const { cache, factory, advance } = fixture(5500);
+		await cache.activate(scope);
+		const token = await lease(cache);
+		const payload = new ArrayBuffer(1000);
+		await cache.write(token, "a", "key", payload, "hash-a");
+		advance(1);
+		await cache.write(token, "b", "key", payload, "hash-b");
+		advance(1);
+
+		// Intercept IDBObjectStore.put on the live database to count writes per store.
+		const putsByStore: Record<string, number> = {};
+		const db = await new Promise<IDBDatabase>((resolve, reject) => {
+			const opening = factory.open(GH_CACHE_DATABASE, GH_CACHE_DB_VERSION);
+			opening.onerror = () => reject(opening.error);
+			opening.onsuccess = () => resolve(opening.result);
+		});
+		const storeProto = Object.getPrototypeOf(
+			db.transaction("files", "readonly").objectStore("files")
+		) as IDBObjectStore;
+		db.close();
+		const originalPut = storeProto.put;
+		vi.spyOn(storeProto, "put").mockImplementation(function (
+			this: IDBObjectStore,
+			...args: Parameters<IDBObjectStore["put"]>
+		) {
+			putsByStore[this.name] = (putsByStore[this.name] ?? 0) + 1;
+			return originalPut.apply(this, args);
+		});
+
+		// Direct read updates entries metadata only, never rewriting `files` blob.
+		expect(await cache.read(token, "a", "key")).not.toBeNull();
+		expect(putsByStore.files ?? 0).toBe(0);
+		expect(putsByStore.entries).toBe(1);
+
+		// Readonly peek writes nothing at all.
+		advance(1);
+		const peeked = await cache.peek(scope, "a", "key");
+		expect(peeked?.file).not.toBeNull();
+		expect(putsByStore.files ?? 0).toBe(0);
+		expect(putsByStore.entries).toBe(1);
+
+		// Fenced touch updates entries metadata only, never rewriting `files` blob.
+		expect(await cache.touch(token, "a", "key")).toBe(true);
+		expect(putsByStore.files ?? 0).toBe(0);
+		expect(putsByStore.entries).toBe(2);
+
+		// Writing "c" evicts "b" (oldest lastUsedAt) and preserves "a" (touched).
+		advance(1);
+		await cache.write(token, "c", "key", payload, "hash-c");
+		expect(putsByStore.files).toBe(1);
+		expect(await cache.read(token, "a", "key")).not.toBeNull();
+		expect(await cache.read(token, "b", "key")).toBeNull();
+		expect(await cache.read(token, "c", "key")).not.toBeNull();
+		cache.close();
+	});
+
+	test("upgrades a v1 database cleanly, bumps epoch to fence v1 leases, and resets bytes", async () => {
+		const { factory, makeCache } = fixture(5500);
+		// Seed a v1 schema with stale blob data and non-zero accounted bytes.
+		await new Promise<void>((resolve, reject) => {
+			const opening = factory.open(GH_CACHE_DATABASE, 1);
+			opening.onupgradeneeded = () => {
+				const db = opening.result;
+				const files = db.createObjectStore("files", { keyPath: "key" });
+				files.createIndex("post", ["scope", "postId"]);
+				files.createIndex("lastUsedAt", "lastUsedAt");
+				files.createIndex("storedAt", "storedAt");
+				db.createObjectStore("meta", { keyPath: "id" });
+			};
+			opening.onerror = () => reject(opening.error);
+			opening.onsuccess = () => {
+				const db = opening.result;
+				const tx = db.transaction(["files", "meta"], "readwrite");
+				tx.objectStore("files").put({
+					key: JSON.stringify([scope, "legacy", "k1"]),
+					scope,
+					postId: "legacy",
+					bucketKey: "k1",
+					storedAt: Date.now(),
+					lastUsedAt: Date.now(),
+					checksum: "hash",
+					accountedBytes: 5000,
+					payload: new ArrayBuffer(1000),
+				});
+				tx.objectStore("meta").put({
+					id: "state",
+					scope,
+					epoch: 3,
+					bytes: 5000,
+				});
+				tx.oncomplete = () => {
+					db.close();
+					resolve();
+				};
+				tx.onabort = () => {
+					db.close();
+					reject(tx.error);
+				};
+			};
+		});
+
+		const upgraded = makeCache();
+		// Old v1 lease (epoch 3) is fenced after upgrade bumped epoch to 4.
+		expect(
+			await upgraded.write(
+				{ scope, epoch: 3 },
+				"stale",
+				"k",
+				new ArrayBuffer(1000),
+				"hash"
+			)
+		).toBe(false);
+
+		const currentLease = await lease(upgraded);
+		expect(currentLease.epoch).toBe(4);
+		expect(await upgraded.read(currentLease, "legacy", "k1")).toBeNull();
+
+		// Full budget (5500) is available because bytes were reset to 0 on upgrade.
+		expect(
+			await upgraded.write(currentLease, "a", "k", new ArrayBuffer(1000), "h1")
+		).toBe(true);
+		expect(
+			await upgraded.write(currentLease, "b", "k", new ArrayBuffer(1000), "h2")
+		).toBe(true);
+		expect(await upgraded.read(currentLease, "a", "k")).not.toBeNull();
+		expect(await upgraded.read(currentLease, "b", "k")).not.toBeNull();
+		upgraded.close();
+	});
+
+	test("overlaps only a readonly peek with pending server validation without mutating cache early", async () => {
+		const { cache } = fixture();
+		const { client, resolve, download, descriptor } = reader(cache);
+		expect(await client.read(target)).toBe(xml);
+		await waitForStored(cache);
+		expect(download).toHaveBeenCalledTimes(1);
+
+		const pendingResolve = deferred<GhDownload | null>();
+		resolve.mockImplementationOnce(() => pendingResolve.promise);
+		const peekSpy = vi.spyOn(cache, "peek");
+		const touchSpy = vi.spyOn(cache, "touch");
+		const digestSpy = vi.spyOn(crypto.subtle, "digest");
+
+		const reading = client.read(target);
+
+		// Only the local lookup may run while validation is pending.
+		await vi.waitFor(() => {
+			expect(peekSpy).toHaveBeenCalledTimes(1);
+			expect(digestSpy).not.toHaveBeenCalled();
+		});
+		// No cache mutation before server validation passes.
+		expect(touchSpy).not.toHaveBeenCalled();
+
+		pendingResolve.resolve(descriptor);
+		expect(await reading).toBe(xml);
+		expect(download).toHaveBeenCalledTimes(1);
+		await vi.waitFor(() => expect(touchSpy).toHaveBeenCalledTimes(1));
+		cache.close();
+	});
+
+	test.each([
+		["unauthenticated", "reject", "Not authenticated"],
+		["deleted", "null", "no longer available"],
+		["wrong-owner", "other-user", "no longer available"],
+		["changed-version", "new-key", "changed"],
+	] as const)(
+		"overlapped warm read still enforces fresh server validation on %s",
+		async (_label, mode, expectedError) => {
+			const { cache } = fixture();
+			const normalize = vi.fn((input: string) => input);
+			const { client, resolve, download, descriptor } = reader(
+				cache,
+				normalize
+			);
+			expect(await client.read(target)).toBe(xml);
+			await waitForStored(cache);
+
+			const pendingResolve = deferred<GhDownload | null>();
+			resolve.mockImplementationOnce(() => {
+				if (mode === "reject")
+					return pendingResolve.promise.then(() => {
+						throw new Error("Not authenticated");
+					});
+				return pendingResolve.promise;
+			});
+			const touchSpy = vi.spyOn(cache, "touch");
+			const peek = vi.spyOn(cache, "peek");
+			const reading = client.readForClipboard(target);
+			await vi.waitFor(() => expect(peek).toHaveBeenCalledOnce());
+			await peek.mock.results[0].value;
+			expect(normalize).not.toHaveBeenCalled();
+			if (mode === "reject") pendingResolve.resolve(null);
+			if (mode === "null") pendingResolve.resolve(null);
+			if (mode === "other-user")
+				pendingResolve.resolve({ ...descriptor, userId: "bob" });
+			if (mode === "new-key")
+				pendingResolve.resolve({ ...descriptor, bucketKey: "file-v2" });
+
+			await expect(reading).rejects.toThrow(expectedError);
+			expect(touchSpy).not.toHaveBeenCalled();
+			expect(download).toHaveBeenCalledTimes(1);
+
+			if (mode === "reject") {
+				expect(normalize).not.toHaveBeenCalled();
+				expect(await client.readForClipboard(target)).toBe(xml);
+				expect(normalize).toHaveBeenCalledTimes(1);
+			}
+			cache.close();
+		}
+	);
+
+	test.each(["signout", "switch", "clear", "invalidate"] as const)(
+		"overlapped warm read cancels cleanly on %s even after local payload is ready",
+		async (operation) => {
+			const { cache } = fixture();
+			const { client, resolve, download, descriptor } = reader(cache);
+			expect(await client.read(target)).toBe(xml);
+			await waitForStored(cache);
+
+			const pendingResolve = deferred<GhDownload | null>();
+			resolve.mockImplementationOnce(() => pendingResolve.promise);
+			const touchSpy = vi.spyOn(cache, "touch");
+			const peek = vi.spyOn(cache, "peek");
+
+			const reading = client.read(target);
+			const rejected = expect(reading).rejects.toMatchObject({
+				name: "AbortError",
+			});
+			await vi.waitFor(() => expect(peek).toHaveBeenCalledOnce());
+			await peek.mock.results[0].value;
+
+			if (operation === "signout") client.setUser(null);
+			if (operation === "switch") client.setUser("bob");
+			if (operation === "clear") await client.clear();
+			if (operation === "invalidate") client.invalidate(target.postId);
+
+			pendingResolve.resolve(descriptor);
+			await rejected;
+			expect(touchSpy).not.toHaveBeenCalled();
+			expect(download).toHaveBeenCalledTimes(1);
+			cache.close();
+		}
+	);
+
+	test("cross-tab clear during overlapped read fences touch without BroadcastChannel", async () => {
+		const { cache, makeCache } = fixture();
+		const { client, resolve, descriptor, download } = reader(cache);
+		expect(await client.read(target)).toBe(xml);
+		await waitForStored(cache);
+
+		const otherCache = makeCache();
+		const other = reader(otherCache);
+
+		const pendingResolve = deferred<GhDownload | null>();
+		resolve.mockImplementationOnce(() => pendingResolve.promise);
+		const peek = vi.spyOn(cache, "peek");
+		const touchSpy = vi.spyOn(cache, "touch");
+
+		const reading = client.read(target);
+		await vi.waitFor(() => expect(peek).toHaveBeenCalledOnce());
+		await peek.mock.results[0].value;
+
+		// Another tab clears storage before server validation completes.
+		await other.client.clear();
+
+		pendingResolve.resolve(descriptor);
+		expect(await reading).toBe(xml);
+		await vi.waitFor(() => expect(touchSpy).toHaveBeenCalledTimes(1));
+		expect(await touchSpy.mock.results[0]!.value).toBe(false);
+		expect(download).toHaveBeenCalledTimes(2);
+		expect(
+			await cache.read(await lease(cache), target.postId, target.bucketKey)
+		).toBeNull();
+		cache.close();
+		otherCache.close();
+	});
+
+	test("expired and orphaned entries discovered during overlapped peek fall back to download", async () => {
+		const { cache, factory, advance } = fixture();
+		const { client, download } = reader(cache);
+		expect(await client.read(target)).toBe(xml);
+		await waitForStored(cache);
+		expect(download).toHaveBeenCalledTimes(1);
+
+		// Expire the entry; overlapped peek must fall back to network download.
+		advance(GH_CACHE_MAX_AGE);
+		expect(await client.read(target)).toBe(xml);
+		expect(download).toHaveBeenCalledTimes(2);
+		await waitForStored(cache);
+
+		// Delete only the blob record to simulate an orphaned metadata entry.
+		await new Promise<void>((resolve, reject) => {
+			const opening = factory.open(GH_CACHE_DATABASE, GH_CACHE_DB_VERSION);
+			opening.onerror = () => reject(opening.error);
+			opening.onsuccess = () => {
+				const db = opening.result;
+				const tx = db.transaction("files", "readwrite");
+				tx.objectStore("files").delete(
+					JSON.stringify([scope, target.postId, target.bucketKey])
+				);
+				tx.oncomplete = () => {
+					db.close();
+					resolve();
+				};
+				tx.onabort = () => {
+					db.close();
+					reject(tx.error);
+				};
+			};
+		});
+
+		expect(await client.read(target)).toBe(xml);
+		expect(download).toHaveBeenCalledTimes(3);
+		await waitForStored(cache);
+		expect(await client.read(target)).toBe(xml);
+		expect(download).toHaveBeenCalledTimes(3);
+		cache.close();
+	});
+
+	test("warm Copy waits for authorization, skips repeated normalization, and clears on invalidation", async () => {
+		const definitionXml =
+			'<Archive name="Root"><chunks count="2"><chunk name="Thumbnail"><items count="0"></items></chunk><chunk name="Definition"><items count="0"></items></chunk></chunks></Archive>';
+		const expectedClipboardXml = normalizeGhXmlForClipboard(definitionXml);
+		expect(expectedClipboardXml).not.toBe(definitionXml);
+		expect(expectedClipboardXml).toContain('name="Clipboard"');
+
+		const { cache } = fixture();
+		const normalize = vi.fn((input: string) =>
+			normalizeGhXmlForClipboard(input)
+		);
+		const { client, resolve, download, descriptor } = reader(cache, normalize);
+		download.mockImplementation(
+			async () => new Response(compress(definitionXml))
+		);
+
+		// Cold Copy downloads once and normalizes once.
+		expect(await client.readForClipboard(target)).toBe(expectedClipboardXml);
+		expect(download).toHaveBeenCalledTimes(1);
+		expect(normalize).toHaveBeenCalledTimes(1);
+		await waitForStored(cache);
+
+		// Warm Copy #2 still verifies online but skips repeated XML normalization.
+		expect(await client.readForClipboard(target)).toBe(expectedClipboardXml);
+		expect(resolve).toHaveBeenCalledTimes(2);
+		expect(download).toHaveBeenCalledTimes(1);
+		expect(normalize).toHaveBeenCalledTimes(1);
+
+		// Open still returns original un-normalized XML.
+		expect(await client.read(target)).toBe(definitionXml);
+		expect(download).toHaveBeenCalledTimes(1);
+
+		// Clear forces re-download and re-normalization (and purges clipboard cache).
+		await client.clear();
+		expect(await client.read(target)).toBe(definitionXml);
+		await waitForStored(cache);
+
+		// Warm Copy after Open must await validation.
+		const pendingResolve = deferred<GhDownload | null>();
+		resolve.mockImplementationOnce(() => pendingResolve.promise);
+		const copyReading = client.readForClipboard(target);
+		expect(normalize).toHaveBeenCalledTimes(1);
+		pendingResolve.resolve(descriptor);
+		expect(await copyReading).toBe(expectedClipboardXml);
+
+		// Next Copy hits clipboard cache again.
+		expect(await client.readForClipboard(target)).toBe(expectedClipboardXml);
+		expect(normalize).toHaveBeenCalledTimes(2);
+
+		// Signout + sign-in purges in-memory clipboard cache.
+		client.setUser(null);
+		client.setUser("alice");
+		expect(await client.readForClipboard(target)).toBe(expectedClipboardXml);
+		expect(normalize).toHaveBeenCalledTimes(3);
+		cache.close();
+	});
+
+	test("concurrent Open and Copy share a single server resolve and download", async () => {
+		const definitionXml =
+			'<Archive name="Root"><chunks count="1"><chunk name="Definition"><items count="0"></items></chunk></chunks></Archive>';
+		const expectedClipboardXml = normalizeGhXmlForClipboard(definitionXml);
+		const { cache } = fixture();
+		const normalize = vi.fn((input: string) =>
+			normalizeGhXmlForClipboard(input)
+		);
+		const { client, resolve, download } = reader(cache, normalize);
+		download.mockImplementation(
+			async () => new Response(compress(definitionXml))
+		);
+
+		const [opened, copied1, copied2] = await Promise.all([
+			client.read(target),
+			client.readForClipboard(target),
+			client.readForClipboard(target),
+		]);
+		expect(opened).toBe(definitionXml);
+		expect(copied1).toBe(expectedClipboardXml);
+		expect(copied2).toBe(expectedClipboardXml);
+		expect(resolve).toHaveBeenCalledTimes(1);
+		expect(download).toHaveBeenCalledTimes(1);
+		expect(normalize).toHaveBeenCalledTimes(1);
+		cache.close();
+	});
+
+	test("cancellation during post-read async clipboard normalization aborts cleanly", async () => {
+		const { cache } = fixture();
+		const pendingNorm = deferred<string>();
+		const normalize = vi.fn(() => pendingNorm.promise);
+		const { client } = reader(cache, normalize);
+
+		const openPromise = client.read(target);
+		const copyPromise = client.readForClipboard(target);
+		const copyRejected = expect(copyPromise).rejects.toMatchObject({
+			name: "AbortError",
+		});
+
+		expect(await openPromise).toBe(xml);
+		await vi.waitFor(() => expect(normalize).toHaveBeenCalledTimes(1));
+
+		client.invalidate(target.postId);
+		pendingNorm.resolve(xml);
+		await copyRejected;
+		cache.close();
+	});
+
+	test("clipboard normalization cache retains zero bytes for already-normalized XML and bounds transformed entries", () => {
+		const normCache = new GhClipboardNormalizationCache(4, 40);
+		const source = "<Archive>clipboard</Archive>";
+
+		// Already-clipboard XML stores zero retained bytes.
+		normCache.set(scope, 1, "p1", "b1", "h1", source, source);
+		expect(normCache.retainedBytes).toBe(0);
+		expect(normCache.get(scope, 1, "p1", "b1", "h1", source)).toBe(source);
+
+		// Epoch mismatch evicts stale entry.
+		expect(normCache.get(scope, 2, "p1", "b1", "h1", source)).toBeUndefined();
+		expect(normCache.size).toBe(0);
+
+		// Transformed entries respect byte budget and LRU order.
+		normCache.set(scope, 1, "p1", "b1", "h1", "raw-1", "1234567890"); // 20 bytes
+		normCache.set(scope, 1, "p2", "b2", "h2", "raw-2", "abcdefghij"); // 20 bytes
+		expect(normCache.retainedBytes).toBe(40);
+		// Touch p1 so p2 becomes oldest.
+		expect(normCache.get(scope, 1, "p1", "b1", "h1", "raw-1")).toBe(
+			"1234567890"
+		);
+		normCache.set(scope, 1, "p3", "b3", "h3", "raw-3", "ABCDEFGHIJ"); // 20 bytes -> evicts p2
+		expect(normCache.get(scope, 1, "p1", "b1", "h1", "raw-1")).toBe(
+			"1234567890"
+		);
+		expect(normCache.get(scope, 1, "p2", "b2", "h2", "raw-2")).toBeUndefined();
+		expect(normCache.get(scope, 1, "p3", "b3", "h3", "raw-3")).toBe(
+			"ABCDEFGHIJ"
+		);
+
+		// Oversized transformed XML is skipped without evicting existing entries.
+		normCache.set(
+			scope,
+			1,
+			"huge",
+			"bh",
+			"hh",
+			"raw-huge",
+			"x".repeat(30) // 60 bytes > 40 budget
+		);
+		expect(normCache.get(scope, 1, "p1", "b1", "h1", "raw-1")).toBe(
+			"1234567890"
+		);
+		expect(normCache.get(scope, 1, "p3", "b3", "h3", "raw-3")).toBe(
+			"ABCDEFGHIJ"
+		);
+
+		normCache.deletePost(scope, "p1");
+		expect(normCache.get(scope, 1, "p1", "b1", "h1", "raw-1")).toBeUndefined();
+		normCache.clear();
+		expect(normCache.size).toBe(0);
+		expect(normCache.retainedBytes).toBe(0);
 	});
 });

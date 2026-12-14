@@ -1,3 +1,4 @@
+import { writeClipboardText } from "../utils/copy-xml";
 import { useMutation } from "convex/react";
 import { api } from "../../../convex/_generated/api";
 import { useEffect, useRef, useState } from "react";
@@ -8,7 +9,6 @@ import { useFetchGhXml } from "../hooks/use-fetch-gh-xml";
 import { isCancelledGhRead } from "../lib/gh-xml-client";
 import { ShareDialog } from "./gh-card-dialog";
 import { Id } from "../../../convex/_generated/dataModel";
-import { normalizeGhXmlForClipboard } from "../utils/gh-xml";
 import {
 	Tooltip,
 	TooltipContent,
@@ -29,18 +29,19 @@ export function NormalButtons(props: {
 	const [isLoading, setIsLoading] = useState(false);
 	const [copied, setCopied] = useState(false);
 	const copiedTimer = useRef<number | undefined>(undefined);
-	const { downloadData } = useFetchGhXml();
+	const { downloadClipboardData } = useFetchGhXml();
 
 	useEffect(() => () => window.clearTimeout(copiedTimer.current), []);
 
 	const handleCopy = async () => {
 		setIsLoading(true);
 		try {
-			const decoded = await downloadData({
-				postId: props.postId,
-				bucketKey: props.bucketId,
-			});
-			await navigator.clipboard.writeText(normalizeGhXmlForClipboard(decoded));
+			await writeClipboardText(
+				downloadClipboardData({
+					postId: props.postId,
+					bucketKey: props.bucketId,
+				})
+			);
 			void recordUsage({ postId: props.postId }).catch(() => {});
 			toast.success("Copied — paste into Grasshopper with Ctrl+V");
 			setCopied(true);
