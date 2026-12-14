@@ -78,9 +78,12 @@ requires the server secret; direct public metadata queries are disabled.
 
 ### Local snippet cache
 
-Signed-in library previews and Copy share a disposable IndexedDB cache. Every
-read first resolves the currently owned file through `resolveOwnedGhDownload`
-and `ghCard.getOwnedFile`; cached content is never an authorization fallback.
+Signed-in library previews and Copy share a disposable IndexedDB cache. A
+read-only lookup runs alongside `resolveOwnedGhDownload` and `ghCard.getOwnedFile`.
+The client verifies ownership and file version before decoding or using any
+cached bytes. The v2 upgrade discards old files once and separates file bytes
+from recency metadata. Copy can also reuse normalized text in memory after
+validation, with limits of 64 entries and 4 MiB of transformed text.
 Entries are scoped to the Convex deployment, Clerk user, card and immutable
 storage key. The cache has a 25 MiB accounting budget (payload, metadata and a
 1 KiB per-entry allowance), least-recently-used eviction and seven-day absolute

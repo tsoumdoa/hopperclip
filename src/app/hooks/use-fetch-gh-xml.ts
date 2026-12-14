@@ -26,5 +26,16 @@ export function useFetchGhXml() {
 		},
 		[client]
 	);
-	return { downloadData };
+	const downloadClipboardData = useCallback(
+		async (target: GhXmlTarget) => {
+			const startedAs = currentUser.current;
+			if (!startedAs) throw cancelledGhRead();
+			const xml = await client.readForClipboard(target, startedAs);
+			if (!mounted.current || currentUser.current !== startedAs)
+				throw cancelledGhRead();
+			return xml;
+		},
+		[client]
+	);
+	return { downloadData, downloadClipboardData };
 }
