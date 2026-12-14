@@ -44,3 +44,11 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 prod.json
+
+# parser sandbox: regenerable output (`bun run batch` in parser/sand).
+# The XML samples next to them are the fixtures and stay tracked.
+/parser/sand/xmls/*_optimized.json
+
+# dependency audit reports (see docs/audit.md)
+audit-report/
+/parser/sand/*_optimized.json

@@ -10,7 +10,7 @@ identifying the placed instance. Ports also have instance IDs. See
 [src/types.ts](src/types.ts) for the current schema; avoid maintaining a second
 copy of it in documentation.
 
-`sand/` contains sample XML, generated JSON, and optional Bun scripts. It is
+`sand/` contains sample XML, reference snapshots and optional Bun scripts. It is
 excluded from Vercel deployments and application typechecking. Some essential
 tests read its XML samples; keep those fixtures available when running tests.
 See the [sandbox commands](sand/README.md) for manual parser inspection.
