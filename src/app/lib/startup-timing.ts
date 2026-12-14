@@ -1,6 +1,3 @@
-export type RouteAuthSource =
-	"clerk-client" | "ssr-bootstrap" | "handoff-cache" | "stay-match" | "server";
-
 export const LIBRARY_TIMING_MARKS = {
 	authStart: "hopperclip:library:auth-start",
 	authEnd: "hopperclip:library:auth-end",
@@ -16,144 +13,61 @@ export const LIBRARY_TIMING_MEASURES = {
 
 let recordedNavigationToMount = false;
 
-function getPerformance(): Performance | null {
-	if (typeof performance === "undefined") {
-		return null;
-	}
-	return performance;
-}
-
-function safeMark(name: string, detail?: Record<string, string>) {
-	const perf = getPerformance();
-	if (!perf || typeof perf.mark !== "function") {
-		return;
-	}
-	try {
-		perf.mark(name, detail ? { detail } : undefined);
-	} catch {
-		// Performance APIs can be restricted or unsupported in some environments.
-	}
-}
-
-function safeClearMarks(names: readonly string[]) {
-	const perf = getPerformance();
-	if (!perf || typeof perf.clearMarks !== "function") {
-		return;
-	}
-	for (const name of names) {
-		try {
-			perf.clearMarks(name);
-		} catch {
-			// Ignore unsupported clearMarks calls.
-		}
-	}
-}
-
-function hasMark(name: string): boolean {
-	const perf = getPerformance();
-	if (!perf || typeof perf.getEntriesByName !== "function") {
-		return false;
-	}
-	try {
-		return perf.getEntriesByName(name, "mark").length > 0;
-	} catch {
-		return false;
-	}
-}
-
-function safeMeasure(
-	name: string,
-	options: {
-		start?: string | number;
-		end?: string | number;
-		detail?: Record<string, string>;
-	}
-) {
-	const perf = getPerformance();
-	if (!perf || typeof perf.measure !== "function") {
-		return;
-	}
-	try {
-		perf.measure(name, options);
-	} catch {
-		// Ignore missing marks or unsupported User Timing Level 3 options.
-	}
-}
-
-export function isLibraryPathname(pathname: string | undefined): boolean {
-	if (!pathname) {
-		return false;
-	}
+const detail = { route: "ghcards" };
+export function isLibraryPathname(pathname?: string) {
 	return pathname === "/ghcards" || pathname === "/ghcards/";
 }
 
-/**
- * Starts timing an authenticated route entry into the library.
- * Records only static route/source metadata — never user IDs, URLs, or queries.
- */
+// Timing data stays in the local Performance timeline. A missing mark or
+// restricted browser API must never interrupt navigation.
 export function markLibraryAuthStart() {
-	safeClearMarks([
-		LIBRARY_TIMING_MARKS.authStart,
-		LIBRARY_TIMING_MARKS.authEnd,
-		LIBRARY_TIMING_MARKS.beforeLoad,
-		LIBRARY_TIMING_MARKS.mounted,
-	]);
-	safeMark(LIBRARY_TIMING_MARKS.authStart, { route: "ghcards" });
+	try {
+		for (const name of Object.values(LIBRARY_TIMING_MARKS))
+			performance.clearMarks(name);
+		performance.mark(LIBRARY_TIMING_MARKS.authStart);
+	} catch {}
 }
-
-export function markLibraryAuthEnd(authSource: RouteAuthSource) {
-	safeMark(LIBRARY_TIMING_MARKS.authEnd, { route: "ghcards", authSource });
-	if (hasMark(LIBRARY_TIMING_MARKS.authStart)) {
-		safeMeasure(LIBRARY_TIMING_MEASURES.auth, {
+export function markLibraryAuthEnd() {
+	try {
+		performance.mark(LIBRARY_TIMING_MARKS.authEnd);
+		performance.measure(LIBRARY_TIMING_MEASURES.auth, {
 			start: LIBRARY_TIMING_MARKS.authStart,
 			end: LIBRARY_TIMING_MARKS.authEnd,
-			detail: { route: "ghcards", authSource },
+			detail: { ...detail, authSource: "server" },
 		});
-	}
+	} catch {}
 }
-
 export function markLibraryBeforeLoad() {
-	safeMark(LIBRARY_TIMING_MARKS.beforeLoad, { route: "ghcards" });
+	try {
+		performance.mark(LIBRARY_TIMING_MARKS.beforeLoad);
+	} catch {}
 }
-
 export function markLibraryMounted() {
-	safeMark(LIBRARY_TIMING_MARKS.mounted, { route: "ghcards" });
-
-	const entryStart = hasMark(LIBRARY_TIMING_MARKS.authStart)
-		? LIBRARY_TIMING_MARKS.authStart
-		: hasMark(LIBRARY_TIMING_MARKS.beforeLoad)
-			? LIBRARY_TIMING_MARKS.beforeLoad
-			: null;
-
-	if (entryStart) {
-		safeMeasure(LIBRARY_TIMING_MEASURES.entry, {
-			start: entryStart,
-			end: LIBRARY_TIMING_MARKS.mounted,
-			detail: { route: "ghcards" },
+	try {
+		const { authStart, beforeLoad, mounted } = LIBRARY_TIMING_MARKS;
+		performance.mark(mounted);
+		const start = performance.getEntriesByName(authStart, "mark").length
+			? authStart
+			: beforeLoad;
+		performance.measure(LIBRARY_TIMING_MEASURES.entry, {
+			start,
+			end: mounted,
+			detail,
 		});
-	}
-
-	if (!recordedNavigationToMount) {
-		recordedNavigationToMount = true;
-		safeMeasure(LIBRARY_TIMING_MEASURES.navigationToMount, {
-			start: 0,
-			end: LIBRARY_TIMING_MARKS.mounted,
-			detail: { route: "ghcards" },
-		});
-	}
+		if (!recordedNavigationToMount) {
+			recordedNavigationToMount = true;
+			performance.measure(LIBRARY_TIMING_MEASURES.navigationToMount, {
+				start: 0,
+				end: mounted,
+				detail,
+			});
+		}
+	} catch {}
 }
-
 export function resetStartupTimingForTests() {
 	recordedNavigationToMount = false;
-	safeClearMarks(Object.values(LIBRARY_TIMING_MARKS));
-	const perf = getPerformance();
-	if (perf && typeof perf.clearMeasures === "function") {
-		for (const name of Object.values(LIBRARY_TIMING_MEASURES)) {
-			try {
-				perf.clearMeasures(name);
-			} catch {
-				// Ignore unsupported clearMeasures calls.
-			}
-		}
-	}
+	for (const name of Object.values(LIBRARY_TIMING_MARKS))
+		performance.clearMarks(name);
+	for (const name of Object.values(LIBRARY_TIMING_MEASURES))
+		performance.clearMeasures(name);
 }

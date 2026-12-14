@@ -18,7 +18,7 @@ export const Route = createFileRoute("/_authed")({
 
 		const { userId } = await fetchClerkAuth();
 		if (trackLibraryTiming) {
-			markLibraryAuthEnd("server");
+			markLibraryAuthEnd();
 		}
 
 		if (!userId) {

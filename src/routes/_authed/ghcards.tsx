@@ -57,13 +57,14 @@ export const Route = createFileRoute("/_authed/ghcards")({
 });
 
 function GhcardsPage() {
-	const { user } = useUser();
+	const { userId } = Route.useRouteContext();
+	const { user, isLoaded } = useUser();
 	useEffect(() => {
 		markLibraryMounted();
 	}, []);
 
 	return (
-		<GhCardsPageProvider key={user?.id ?? "loading"}>
+		<GhCardsPageProvider key={isLoaded ? (user?.id ?? "signed-out") : userId}>
 			<GhcardsPageContent />
 		</GhCardsPageProvider>
 	);

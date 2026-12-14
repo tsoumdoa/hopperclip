@@ -30,7 +30,7 @@ describe("startup-timing", () => {
 
 	test("records privacy-safe auth, route-entry, and initial navigation-to-mount measures", () => {
 		markLibraryAuthStart();
-		markLibraryAuthEnd("clerk-client");
+		markLibraryAuthEnd();
 		markLibraryBeforeLoad();
 		markLibraryMounted();
 
@@ -53,7 +53,7 @@ describe("startup-timing", () => {
 
 		expect((authMeasures[0] as PerformanceMeasure).detail).toEqual({
 			route: "ghcards",
-			authSource: "clerk-client",
+			authSource: "server",
 		});
 		expect((entryMeasures[0] as PerformanceMeasure).detail).toEqual({
 			route: "ghcards",
@@ -64,7 +64,7 @@ describe("startup-timing", () => {
 
 		// Re-entering library records a fresh entry measure but does not duplicate navigation-to-mount.
 		markLibraryAuthStart();
-		markLibraryAuthEnd("handoff-cache");
+		markLibraryAuthEnd();
 		markLibraryMounted();
 
 		expect(
@@ -108,7 +108,7 @@ describe("startup-timing", () => {
 
 		expect(() => {
 			markLibraryAuthStart();
-			markLibraryAuthEnd("server");
+			markLibraryAuthEnd();
 			markLibraryBeforeLoad();
 			markLibraryMounted();
 		}).not.toThrow();
