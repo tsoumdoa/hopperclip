@@ -9,6 +9,7 @@ import {
 	useMemo,
 	useRef,
 	useState,
+	useSyncExternalStore,
 } from "react";
 import { CARD_ARRIVAL_PENDING_MS } from "@/app/utils/new-card";
 import { updateEditingCardIds } from "@/app/utils/gh-card-edit-state";
@@ -30,6 +31,69 @@ export function pendingGhCardXmlImport(xml: string): PendingGhCardImportState {
 	return { pendingFile: null, pendingXml: xml };
 }
 
+export type CardArrivalStore = {
+	has: (cardId: string) => boolean;
+	subscribe: (cardId: string, listener: () => void) => () => void;
+	markArrived: (cardId: string) => boolean;
+	consume: (cardId: string) => boolean;
+	clear: () => void;
+};
+
+/**
+ * Per-card arrival pub/sub store so marking or consuming one card's arrival
+ * only notifies the matching card instead of re-rendering every card in the grid.
+ */
+export function createCardArrivalStore(): CardArrivalStore {
+	const arriving = new Set<string>();
+	const listeners = new Map<string, Set<() => void>>();
+
+	const notify = (cardId: string) => {
+		const cardListeners = listeners.get(cardId);
+		if (!cardListeners) return;
+		for (const listener of Array.from(cardListeners)) {
+			listener();
+		}
+	};
+
+	return {
+		has: (cardId) => arriving.has(cardId),
+		subscribe: (cardId, listener) => {
+			let cardListeners = listeners.get(cardId);
+			if (!cardListeners) {
+				cardListeners = new Set();
+				listeners.set(cardId, cardListeners);
+			}
+			cardListeners.add(listener);
+			return () => {
+				const current = listeners.get(cardId);
+				if (!current) return;
+				current.delete(listener);
+				if (current.size === 0) {
+					listeners.delete(cardId);
+				}
+			};
+		},
+		markArrived: (cardId) => {
+			if (arriving.has(cardId)) return false;
+			arriving.add(cardId);
+			notify(cardId);
+			return true;
+		},
+		consume: (cardId) => {
+			if (!arriving.delete(cardId)) return false;
+			notify(cardId);
+			return true;
+		},
+		clear: () => {
+			const previous = Array.from(arriving);
+			arriving.clear();
+			for (const cardId of previous) {
+				notify(cardId);
+			}
+		},
+	};
+}
+
 type GhCardsPageState = {
 	cardPreview: CardPreviewPreference;
 	addDialogOpen: boolean;
@@ -37,8 +101,6 @@ type GhCardsPageState = {
 	pendingFile: File | null;
 	pendingXml: string | null;
 	hasEditingCards: boolean;
-	/** Cards saved in this tab whose arrival ring has not played yet. */
-	arrivingCardIds: ReadonlySet<string>;
 };
 
 type GhCardsPageActions = {
@@ -58,6 +120,9 @@ const GhCardsPageStateContext = createContext<GhCardsPageState | null>(null);
 const GhCardsPageActionsContext = createContext<GhCardsPageActions | null>(
 	null
 );
+const CardPreviewContext = createContext<CardPreviewPreference | null>(null);
+const SearchOpenContext = createContext<boolean | null>(null);
+const CardArrivalStoreContext = createContext<CardArrivalStore | null>(null);
 
 export function GhCardsPageProvider({ children }: { children: ReactNode }) {
 	const { cardPreview, setCardPreviewPreference } = useCardPreviewPreference();
@@ -68,17 +133,20 @@ export function GhCardsPageProvider({ children }: { children: ReactNode }) {
 	const [editingCardIds, setEditingCardIds] = useState<Set<string>>(
 		() => new Set()
 	);
-	const [arrivingCardIds, setArrivingCardIds] = useState<ReadonlySet<string>>(
-		() => new Set()
+	const [arrivalStore] = useState<CardArrivalStore>(() =>
+		createCardArrivalStore()
 	);
-	const arrivalTimers = useRef(new Set<ReturnType<typeof setTimeout>>());
+	const arrivalTimers = useRef(
+		new Map<string, ReturnType<typeof setTimeout>>()
+	);
 	useEffect(() => {
 		const timers = arrivalTimers.current;
 		return () => {
-			for (const timer of timers) clearTimeout(timer);
+			for (const timer of timers.values()) clearTimeout(timer);
 			timers.clear();
+			arrivalStore.clear();
 		};
-	}, []);
+	}, [arrivalStore]);
 
 	const openAddDialog = useCallback((file?: File) => {
 		const pending = pendingGhCardFileImport(file);
@@ -106,27 +174,36 @@ export function GhCardsPageProvider({ children }: { children: ReactNode }) {
 		);
 	}, []);
 
-	const consumeCardArrival = useCallback((cardId: string) => {
-		setArrivingCardIds((current) => {
-			if (!current.has(cardId)) return current;
-			const next = new Set(current);
-			next.delete(cardId);
-			return next;
-		});
-	}, []);
+	const consumeCardArrival = useCallback(
+		(cardId: string) => {
+			const existingTimer = arrivalTimers.current.get(cardId);
+			if (existingTimer !== undefined) {
+				clearTimeout(existingTimer);
+				arrivalTimers.current.delete(cardId);
+			}
+			arrivalStore.consume(cardId);
+		},
+		[arrivalStore]
+	);
 	// The card consumes its marker when it renders; this only drops markers
 	// for cards that never show up (filtered out, on an unloaded page).
 	const markCardArrived = useCallback(
 		(cardId: string) => {
-			setArrivingCardIds((current) => new Set(current).add(cardId));
+			const existingTimer = arrivalTimers.current.get(cardId);
+			if (existingTimer !== undefined) {
+				clearTimeout(existingTimer);
+			}
+			arrivalStore.markArrived(cardId);
 			const timer = setTimeout(() => {
-				arrivalTimers.current.delete(timer);
+				arrivalTimers.current.delete(cardId);
 				consumeCardArrival(cardId);
 			}, CARD_ARRIVAL_PENDING_MS);
-			arrivalTimers.current.add(timer);
+			arrivalTimers.current.set(cardId, timer);
 		},
-		[consumeCardArrival]
+		[arrivalStore, consumeCardArrival]
 	);
+
+	const hasEditingCards = editingCardIds.size > 0;
 
 	const state = useMemo(
 		() => ({
@@ -135,8 +212,7 @@ export function GhCardsPageProvider({ children }: { children: ReactNode }) {
 			searchOpen,
 			pendingFile,
 			pendingXml,
-			hasEditingCards: editingCardIds.size > 0,
-			arrivingCardIds,
+			hasEditingCards,
 		}),
 		[
 			cardPreview,
@@ -144,8 +220,7 @@ export function GhCardsPageProvider({ children }: { children: ReactNode }) {
 			searchOpen,
 			pendingFile,
 			pendingXml,
-			editingCardIds,
-			arrivingCardIds,
+			hasEditingCards,
 		]
 	);
 	const actions = useMemo(
@@ -175,9 +250,15 @@ export function GhCardsPageProvider({ children }: { children: ReactNode }) {
 
 	return (
 		<GhCardsPageActionsContext.Provider value={actions}>
-			<GhCardsPageStateContext.Provider value={state}>
-				{children}
-			</GhCardsPageStateContext.Provider>
+			<CardArrivalStoreContext.Provider value={arrivalStore}>
+				<CardPreviewContext.Provider value={cardPreview}>
+					<SearchOpenContext.Provider value={searchOpen}>
+						<GhCardsPageStateContext.Provider value={state}>
+							{children}
+						</GhCardsPageStateContext.Provider>
+					</SearchOpenContext.Provider>
+				</CardPreviewContext.Provider>
+			</CardArrivalStoreContext.Provider>
 		</GhCardsPageActionsContext.Provider>
 	);
 }
@@ -200,4 +281,39 @@ export function useGhCardsPageActions() {
 		);
 	}
 	return actions;
+}
+
+export function useCardPreview(): CardPreviewPreference {
+	const preview = useContext(CardPreviewContext);
+	if (!preview) {
+		throw new Error("useCardPreview must be used within GhCardsPageProvider");
+	}
+	return preview;
+}
+
+export function useOptionalCardPreview(): CardPreviewPreference | undefined {
+	return useContext(CardPreviewContext) ?? undefined;
+}
+
+export function useSearchOpen(): boolean {
+	const searchOpen = useContext(SearchOpenContext);
+	if (searchOpen === null) {
+		throw new Error("useSearchOpen must be used within GhCardsPageProvider");
+	}
+	return searchOpen;
+}
+
+export function useHasCardArrival(cardId: string): boolean {
+	const store = useContext(CardArrivalStoreContext);
+	if (!store) {
+		throw new Error(
+			"useHasCardArrival must be used within GhCardsPageProvider"
+		);
+	}
+	const subscribe = useCallback(
+		(onStoreChange: () => void) => store.subscribe(cardId, onStoreChange),
+		[store, cardId]
+	);
+	const getSnapshot = useCallback(() => store.has(cardId), [store, cardId]);
+	return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
