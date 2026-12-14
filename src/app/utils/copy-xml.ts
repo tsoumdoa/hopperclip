@@ -1,46 +1,21 @@
 import { normalizeGhXmlForClipboard } from "./gh-xml";
+import { normalizeGhXmlForClipboardInWorker } from "../lib/gh-flow-worker";
 
-// A one-shot worker releases the parsed archive and XML after each copy.
-// For small clips, worker startup costs more than parsing.
-export async function prepareClipboardText(xml: string): Promise<string> {
-	if (xml.length < 100_000 || typeof Worker === "undefined") {
-		return normalizeGhXmlForClipboard(xml);
+// Reserve clipboard access in the click handler, before the first await.
+// A rejected preparation must never produce clipboard text.
+export async function writeClipboardText(text: Promise<string>) {
+	if (typeof ClipboardItem === "undefined" || !navigator.clipboard.write) {
+		await navigator.clipboard.writeText(await text);
+		return;
 	}
-	let worker: Worker | undefined;
-	try {
-		const task = new Worker(new URL("./clipboard.worker.ts", import.meta.url), {
-			type: "module",
-		});
-		worker = task;
-		return await new Promise<string>((resolve, reject) => {
-			task.onmessage = (event: MessageEvent<string>) => resolve(event.data);
-			task.onerror = task.onmessageerror = () =>
-				reject(new Error("Copy worker failed"));
-			task.postMessage(xml);
-		});
-	} catch {
-		// Preserve Copy when a browser blocks workers or a chunk has expired.
-		return normalizeGhXmlForClipboard(xml);
-	} finally {
-		worker?.terminate();
-	}
+	const blob = text.then((value) => new Blob([value], { type: "text/plain" }));
+	// A permission denial can precede preparation. Observe both rejections.
+	void blob.catch(() => {});
+	await navigator.clipboard.write([new ClipboardItem({ "text/plain": blob })]);
 }
 
-// Start the clipboard operation in the click handler, while the browser
-// still grants user activation. Never retry a rejected write automatically.
 export async function copyXml(xml: string) {
-	if (
-		xml.length >= 100_000 &&
-		typeof ClipboardItem !== "undefined" &&
-		navigator.clipboard.write
-	) {
-		const blob = prepareClipboardText(xml).then(
-			(text) => new Blob([text], { type: "text/plain" })
-		);
-		await navigator.clipboard.write([
-			new ClipboardItem({ "text/plain": blob }),
-		]);
-	} else {
-		await navigator.clipboard.writeText(normalizeGhXmlForClipboard(xml));
-	}
+	if (xml.length < 100_000)
+		return navigator.clipboard.writeText(normalizeGhXmlForClipboard(xml));
+	return writeClipboardText(normalizeGhXmlForClipboardInWorker(xml));
 }

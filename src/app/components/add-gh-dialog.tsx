@@ -1,40 +1,52 @@
 import {
-	AlertDialogFooter,
-	AlertDialogHeader,
-} from "@/components/ui/alert-dialog";
-import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
-import {
 	AlertDialog,
 	AlertDialogAction,
 	AlertDialogCancel,
 	AlertDialogContent,
+	AlertDialogFooter,
+	AlertDialogHeader,
 	AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
+import type { AddGhDialogProps } from "@/types/gh-card";
+import type { Edge } from "@xyflow/react";
+import { useMutation, useQuery } from "convex/react";
+import type { ParsedGrasshopper } from "parser/src/types";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { useValidateNameDescriptionAndTags } from "../hooks/use-validate-name-and-description";
+import { api as convex } from "../../../convex/_generated/api";
+import type { GHNode } from "../duckerweb/types/type";
 import { useDropZone } from "../hooks/use-drop-zone";
+import { useNativeGhXmlPaste } from "../hooks/use-native-gh-xml-paste";
+import { useSavePreview } from "../hooks/use-save-preview";
+import { useValidateNameDescriptionAndTags } from "../hooks/use-validate-name-and-description";
+import {
+	compressGhXmlInWorker,
+	computeFlowData,
+	isWorkerAbortError,
+	parseGhXmlInWorker,
+} from "../lib/gh-flow-worker";
+import { UploadError, uploadCompressedXml } from "../utils/upload";
+import AddGhTagDisplay, { AvailableGhTagDisplay } from "./add-gh-tag-display";
 import { DropOverlay } from "./drop-overlay";
 import {
 	GhCardXmlPaste,
 	shouldAutoFillGhCardName,
 	useXmlPasteHandler,
 } from "./gh-card-xml-paste";
-import { Button } from "@/components/ui/button";
-import AddGhTagDisplay, { AvailableGhTagDisplay } from "./add-gh-tag-display";
-import { useMutation, useQuery } from "convex/react";
-import { api as convex } from "../../../convex/_generated/api";
-import { UploadError, uploadCompressedXml } from "../utils/upload";
-import { compress } from "../utils/gzip";
-import type { AddGhDialogProps } from "@/types/gh-card";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { createFlowPreview } from "../duckerweb/gh-flow-generator";
 import { GhFlowView } from "./gh-flow-view";
-import { useNativeGhXmlPaste } from "../hooks/use-native-gh-xml-paste";
-import { useSavePreview } from "../hooks/use-save-preview";
 
 type AddDialogTab = "details" | "flow";
+
+type CachedFlowPreview = {
+	xml: string;
+	nodes: GHNode[];
+	edges: Edge[];
+	parsed?: ParsedGrasshopper;
+};
 
 export function AddGhDialog(props: AddGhDialogProps) {
 	const userTags = useQuery(convex.ghCard.getUserTags, {});
@@ -44,6 +56,13 @@ export function AddGhDialog(props: AddGhDialogProps) {
 	const [xmlData, setXmlData] = useState<string>();
 	const [isValidXml, setIsValidXml] = useState(false);
 	const [activeTab, setActiveTab] = useState<AddDialogTab>("details");
+	const [flowPreview, setFlowPreview] = useState<CachedFlowPreview | null>(
+		null
+	);
+	const flowPreviewRef = useRef<CachedFlowPreview | null>(null);
+	flowPreviewRef.current = flowPreview;
+	const [flowLoading, setFlowLoading] = useState(false);
+	const [flowError, setFlowError] = useState<string | null>(null);
 	const autoFilledNameRef = useRef<string | null>(null);
 	const currentNameRef = useRef("");
 	const {
@@ -110,19 +129,81 @@ export function AddGhDialog(props: AddGhDialogProps) {
 			consumedInitialFileRef.current = null;
 			consumedInitialXmlRef.current = null;
 			setActiveTab("details");
+			setFlowPreview(null);
+			setFlowLoading(false);
+			setFlowError(null);
 			currentNameRef.current = "";
 			autoFilledNameRef.current = null;
 			setName("");
 		}
 	}, [props.open, setName]);
 
-	const flowPreview = useMemo(
-		() =>
-			activeTab === "flow" && xmlData && isValidXml
-				? createFlowPreview(xmlData)
-				: null,
-		[activeTab, isValidXml, xmlData]
-	);
+	useEffect(() => {
+		if (!props.open || !xmlData || !isValidXml) {
+			setFlowPreview(null);
+			setFlowLoading(false);
+			setFlowError(null);
+			if (!isValidXml && activeTab === "flow") {
+				setActiveTab("details");
+			}
+			return;
+		}
+
+		const cached = flowPreviewRef.current;
+		if (cached && cached.xml !== xmlData) {
+			setFlowPreview(null);
+			setFlowError(null);
+		}
+
+		if (activeTab !== "flow") {
+			setFlowLoading(false);
+			return;
+		}
+
+		if (cached?.xml === xmlData) {
+			setFlowLoading(false);
+			setFlowError(null);
+			return;
+		}
+
+		let cancelled = false;
+		const controller = new AbortController();
+		setFlowLoading(true);
+		setFlowError(null);
+
+		void computeFlowData(xmlData, {
+			includeParsed: true,
+			signal: controller.signal,
+		})
+			.then((result) => {
+				if (cancelled) return;
+				setFlowPreview({
+					xml: xmlData,
+					nodes: result.nodes,
+					edges: result.edges,
+					parsed: result.parsed,
+				});
+			})
+			.catch((error) => {
+				if (cancelled || isWorkerAbortError(error)) return;
+				setFlowPreview(null);
+				setFlowError(
+					error instanceof Error
+						? error.message
+						: "Failed to generate flow preview"
+				);
+			})
+			.finally(() => {
+				if (!cancelled) {
+					setFlowLoading(false);
+				}
+			});
+
+		return () => {
+			cancelled = true;
+			controller.abort();
+		};
+	}, [props.open, activeTab, xmlData, isValidXml]);
 
 	useEffect(() => {
 		if (!props.open || !props.initialFile) return;
@@ -162,36 +243,54 @@ export function AddGhDialog(props: AddGhDialogProps) {
 		}
 		autoFilledNameRef.current = null;
 		setIsValidXml(false);
+		setFlowPreview(null);
+		setFlowError(null);
+		setActiveTab("details");
 	};
 
 	const handleSubmit = async () => {
 		if (isValidXml && isValid && xmlData) {
+			const submittedXml = xmlData;
+			const submittedName = name;
+			const preParsed =
+				flowPreview?.xml === submittedXml ? flowPreview.parsed : undefined;
+
 			setAddError("");
 			props.setAdding(true);
 			try {
-				const ghXmlZipped = compress(xmlData);
+				const ghXmlZipped = await compressGhXmlInWorker(submittedXml);
 				const storageKey = await uploadCompressedXml(ghXmlZipped);
 
 				const postId = await addGhCard({
-					name: name,
+					name: submittedName,
 					description: description,
 					tags: tags,
 					uid: storageKey,
 				});
 
-				// New storage key: no preview can exist yet.
-				savePreview(storageKey, xmlData, false);
+				// New storage key: no preview can exist yet. Reuse the worker parse
+				// when available, or parse off the main thread so closing stays smooth.
+				if (preParsed) {
+					savePreview(storageKey, preParsed, false);
+				} else {
+					void parseGhXmlInWorker(submittedXml)
+						.then((parsed) => savePreview(storageKey, parsed, false))
+						.catch(() => {});
+				}
 				props.onCardAdded?.(postId);
 				props.setAdding(false);
 				props.setOpen(false);
 
 				setXmlData(undefined);
+				setIsValidXml(false);
+				setFlowPreview(null);
+				setFlowError(null);
 				setTags([]);
 				setName("");
 				currentNameRef.current = "";
 				setDescription("");
 				autoFilledNameRef.current = null;
-				toast.success(`"${name}" added to your library`);
+				toast.success(`"${submittedName}" added to your library`);
 			} catch (error) {
 				setAddError(
 					error instanceof UploadError
@@ -223,9 +322,15 @@ export function AddGhDialog(props: AddGhDialogProps) {
 		setTags([]);
 		setTag("");
 		setXmlData(undefined);
+		setIsValidXml(false);
+		setFlowPreview(null);
+		setFlowError(null);
 		autoFilledNameRef.current = null;
 		props.setOpen(false);
 	};
+
+	const activeFlowPreview =
+		flowPreview && flowPreview.xml === xmlData ? flowPreview : null;
 
 	return (
 		<AlertDialog open={props.open}>
@@ -368,8 +473,10 @@ export function AddGhDialog(props: AddGhDialogProps) {
 						className="mt-0 min-h-0 overflow-hidden rounded-lg border border-white/[0.06]"
 					>
 						<GhFlowView
-							nodes={flowPreview?.nodes ?? []}
-							edges={flowPreview?.edges ?? []}
+							nodes={activeFlowPreview?.nodes ?? []}
+							edges={activeFlowPreview?.edges ?? []}
+							loading={flowLoading}
+							errorMessage={flowError ?? undefined}
 							emptyMessage={
 								xmlData && isValidXml
 									? "This script does not contain any flow data."
@@ -386,8 +493,10 @@ export function AddGhDialog(props: AddGhDialogProps) {
 						Cancel
 					</AlertDialogCancel>
 					<AlertDialogAction
-						onClick={() => handleSubmit()}
-						disabled={!isValid || props.adding || xmlData === undefined}
+						onClick={() => void handleSubmit()}
+						disabled={
+							!isValid || props.adding || !isValidXml || xmlData === undefined
+						}
 					>
 						{props.adding ? "Adding…" : "Add to library"}
 					</AlertDialogAction>
