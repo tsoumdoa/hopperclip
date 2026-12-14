@@ -1,6 +1,6 @@
 import { CheckCircle2, Clipboard, FileUp, X } from "lucide-react";
 import { useCallback, useEffect, useRef } from "react";
-import posthog from "posthog-js";
+import { capturePostHogEvent } from "../lib/posthog-client";
 import { buildGhJson } from "parser/src/parser";
 import type { ParsedGrasshopper } from "parser/src/types";
 import { getSignatureScript } from "../lib/build-preview";
@@ -216,7 +216,7 @@ export function useXmlPasteHandler(
 		setXmlError("");
 		setXmlData("");
 		setIsValidXml(false);
-		posthog.capture("user_pasted", { source: "clipboard", trigger });
+		capturePostHogEvent("user_pasted", { source: "clipboard", trigger });
 		return requestId;
 	};
 	const applyPastedText = (text: string, requestId: number) => {
@@ -257,7 +257,7 @@ export function useXmlPasteHandler(
 		setXmlData("");
 		setIsValidXml(false);
 
-		posthog.capture("user_pasted", {
+		capturePostHogEvent("user_pasted", {
 			source: "file",
 			ext: file.name.includes(".") ? file.name.split(".").pop() : "unknown",
 		});

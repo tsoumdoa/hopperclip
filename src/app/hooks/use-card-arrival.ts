@@ -1,7 +1,7 @@
 import { type RefObject, useEffect, useState } from "react";
 import {
 	useGhCardsPageActions,
-	useGhCardsPageState,
+	useHasCardArrival,
 } from "@/app/ghcards/contexts/gh-cards-page-context";
 import { CARD_ARRIVAL_MS } from "@/app/utils/new-card";
 
@@ -15,9 +15,8 @@ export function useCardArrival(
 	cardId: string,
 	cardRef: RefObject<HTMLElement | null>
 ): boolean {
-	const { arrivingCardIds } = useGhCardsPageState();
+	const hasMarker = useHasCardArrival(cardId);
 	const { consumeCardArrival } = useGhCardsPageActions();
-	const hasMarker = arrivingCardIds.has(cardId);
 	const [isArriving, setIsArriving] = useState(false);
 
 	useEffect(() => {
@@ -28,9 +27,10 @@ export function useCardArrival(
 
 	useEffect(() => {
 		if (!isArriving) return;
-		const reduceMotion = window.matchMedia(
-			"(prefers-reduced-motion: reduce)"
-		).matches;
+		const reduceMotion =
+			typeof window !== "undefined" &&
+			typeof window.matchMedia === "function" &&
+			window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 		cardRef.current?.scrollIntoView({
 			block: "nearest",
 			behavior: reduceMotion ? "auto" : "smooth",

@@ -1,4 +1,5 @@
-import { Suspense, type ReactNode } from "react";
+import { Suspense, useEffect, useMemo, type ReactNode } from "react";
+import { useUser } from "@clerk/tanstack-react-start";
 import { createFileRoute, redirect } from "@tanstack/react-router";
 import { z } from "@/lib/zod";
 import AddGHCard from "@/app/components/add-gh-card";
@@ -19,7 +20,14 @@ import { ShortcutHint } from "@/app/ghcards/components/shortcut-hint";
 import { CardPreviewDropDown } from "@/app/ghcards/components/card-preview-drop-down";
 import SortDropDown from "@/app/ghcards/components/sort-drop-down";
 import UserTags from "@/app/ghcards/components/user-tags";
-import { fetchGhcardsUser } from "@/server/r2-storage";
+import {
+	formatLibraryDescription,
+	parseTagFilters,
+} from "@/app/ghcards/lib/library-route-helpers";
+import {
+	markLibraryBeforeLoad,
+	markLibraryMounted,
+} from "@/app/lib/startup-timing";
 import {
 	SortOrderZenum,
 	normalizeSortOrder,
@@ -37,41 +45,51 @@ const ghcardsSearchSchema = z.object({
 
 export const Route = createFileRoute("/_authed/ghcards")({
 	validateSearch: ghcardsSearchSchema,
-	beforeLoad: ({ search }) => {
+	beforeLoad: ({ search, cause, preload }) => {
+		if (!preload && cause === "enter") {
+			markLibraryBeforeLoad();
+		}
 		if (Array.isArray(search.tagFilter)) {
 			throw redirect({ to: "/ghcards" });
 		}
 	},
-	loader: async () => fetchGhcardsUser(),
 	component: GhcardsPage,
 });
 
 function GhcardsPage() {
+	const { userId } = Route.useRouteContext();
+	const { user, isLoaded } = useUser();
+	useEffect(() => {
+		markLibraryMounted();
+	}, []);
+
 	return (
-		<GhCardsPageProvider>
+		<GhCardsPageProvider key={isLoaded ? (user?.id ?? "signed-out") : userId}>
 			<GhcardsPageContent />
 		</GhCardsPageProvider>
 	);
 }
 
+function LibraryDescription() {
+	const { user } = useUser();
+	return formatLibraryDescription(user);
+}
+
 function GhcardsPageContent() {
-	const { username } = Route.useLoaderData();
 	const search = Route.useSearch();
 	const sortKey = search.sort ?? DEFAULT_SORT_ORDER;
-	const sanitizedTagFilter =
-		typeof search.tagFilter === "string"
-			? search.tagFilter.split(",").filter(Boolean)
-			: [];
+	const tagFilterParam =
+		typeof search.tagFilter === "string" ? search.tagFilter : undefined;
+	const sanitizedTagFilter = useMemo(
+		() => parseTagFilters(tagFilterParam),
+		[tagFilterParam]
+	);
 	return (
 		<GhCardsPageDropLayer>
 			<PageShell footer={false} className="pb-24">
 				<PageHeader
 					title="Library"
-					description={
-						username
-							? `${username}'s Grasshopper snippets`
-							: "Your Grasshopper snippets"
-					}
+					description={<LibraryDescription />}
 					actions={
 						<>
 							<SearchButton />

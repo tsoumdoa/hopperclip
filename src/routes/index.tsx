@@ -33,6 +33,9 @@ export const Route = createFileRoute("/")({
 		],
 	}),
 	beforeLoad: async () => {
+		// The hydrated landing page already redirects via useAuth. Leave the
+		// protected route responsible for verifying entry on client navigation.
+		if (typeof window !== "undefined") return;
 		const { userId } = await fetchClerkAuth();
 		if (userId) {
 			throw redirect({ to: "/ghcards" });

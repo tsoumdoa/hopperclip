@@ -1,11 +1,26 @@
 import { SignIn } from "@clerk/tanstack-react-start";
 import { createFileRoute, Outlet } from "@tanstack/react-router";
+import {
+	isLibraryPathname,
+	markLibraryAuthEnd,
+	markLibraryAuthStart,
+} from "@/app/lib/startup-timing";
 import { fetchClerkAuth } from "./__root";
 
 export const Route = createFileRoute("/_authed")({
 	ssr: false,
-	beforeLoad: async () => {
+	beforeLoad: async ({ cause, location, preload }) => {
+		const trackLibraryTiming =
+			!preload && cause === "enter" && isLibraryPathname(location.pathname);
+		if (trackLibraryTiming) {
+			markLibraryAuthStart();
+		}
+
 		const { userId } = await fetchClerkAuth();
+		if (trackLibraryTiming) {
+			markLibraryAuthEnd();
+		}
+
 		if (!userId) {
 			throw new Error("Not authenticated");
 		}
