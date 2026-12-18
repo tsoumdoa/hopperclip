@@ -1,7 +1,10 @@
+import { memo } from "react";
 import type { GHGroupNodeProps } from "../types/type";
 import { grasshopperArgbToCss } from "../lib/grasshopper-color";
 
-export function GHGroupNode({ data }: GHGroupNodeProps) {
+export const GHGroupNode = memo(function GHGroupNode({
+	data,
+}: GHGroupNodeProps) {
 	const bounds = data.containerBounds;
 
 	if (!bounds || bounds.width <= 0 || bounds.height <= 0) {
@@ -40,4 +43,4 @@ export function GHGroupNode({ data }: GHGroupNodeProps) {
 			)}
 		</div>
 	);
-}
+});

@@ -1,7 +1,9 @@
-import type { CSSProperties } from "react";
+import { memo, type CSSProperties } from "react";
 import type { GHScribbleNodeProps } from "../types/type";
 
-export function GHScribbleNode({ data }: GHScribbleNodeProps) {
+export const GHScribbleNode = memo(function GHScribbleNode({
+	data,
+}: GHScribbleNodeProps) {
 	const scribble = data.scribble;
 	const bounds = scribble?.componentBounds;
 	const corners = scribble?.corners;
@@ -37,4 +39,4 @@ export function GHScribbleNode({ data }: GHScribbleNodeProps) {
 			</div>
 		</div>
 	);
-}
+});

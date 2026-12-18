@@ -96,6 +96,7 @@ function DuckerWebPage() {
 			<GHDiffView
 				diff={state.diffResult}
 				error={state.diffError}
+				isLoading={state.isDiffing}
 				onPasteComparison={actions.handlePasteComparison}
 				onFileSelected={actions.handleComparisonFileSelected}
 				onClearComparison={actions.handleClearComparison}
@@ -166,6 +167,7 @@ function DuckerWebPage() {
 								isValidXml={state.isValidXml}
 								xmlError={state.xmlError}
 								fileName={state.fileName}
+								isLoading={state.isImporting}
 								onPaste={actions.handlePasteFromClipboard}
 								onFileSelected={actions.handleFileSelected}
 								onClear={actions.handleClear}
@@ -184,6 +186,7 @@ function DuckerWebPage() {
 							isValidXml={state.isValidXml}
 							xmlError={state.xmlError}
 							fileName={state.fileName}
+							isLoading={state.isImporting}
 							onPaste={actions.handlePasteFromClipboard}
 							onFileSelected={actions.handleFileSelected}
 							onClear={actions.handleClear}

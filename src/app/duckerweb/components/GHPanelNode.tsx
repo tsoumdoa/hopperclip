@@ -1,8 +1,9 @@
+import { memo } from "react";
 import type { GHNodeProps } from "../types/type";
 import { GHHandle } from "./Handle";
 import { HandlePosition } from "./HandlePosition";
 
-export function GHPanelNode({ data }: GHNodeProps) {
+export const GHPanelNode = memo(function GHPanelNode({ data }: GHNodeProps) {
 	const inputs = data.inputs ?? [];
 	const outputs = data.outputs ?? [];
 	const bounded = data.usesGrasshopperBounds === true;
@@ -62,4 +63,4 @@ export function GHPanelNode({ data }: GHNodeProps) {
 			</HandlePosition>
 		</div>
 	);
-}
+});

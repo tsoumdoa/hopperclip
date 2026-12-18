@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import { Check, Code2, Copy } from "lucide-react";
 import type { GHNodeProps, Port, ScriptData } from "../types/type";
 import { HANDLE_SIZE } from "./constants";
 import { GHHandle } from "./Handle";
+
 import { runtimePalette } from "../lib/runtime-palette";
 import { useHighlightedCode } from "../lib/use-highlighted-code";
 import {
@@ -65,7 +66,7 @@ function ScriptCodeViewer({ script }: { script: ScriptData }) {
 	);
 }
 
-export function GHScriptNode({ data, selected }: GHNodeProps) {
+export const GHScriptNode = memo(function GHScriptNode({ data }: GHNodeProps) {
 	const inputs = data.inputs ?? [];
 	const outputs = data.outputs ?? [];
 	const [dialogOpen, setDialogOpen] = useState(false);
@@ -85,20 +86,19 @@ export function GHScriptNode({ data, selected }: GHNodeProps) {
 				className={`relative overflow-visible ${bounded ? "h-full w-full" : ""}`}
 			>
 				<div
-					className={`relative flex overflow-hidden rounded-sm border font-sans text-[10px] shadow-md select-none ${bounded ? "h-full w-full" : ""} ${
-						selected ? "border-[#444]" : "border-[#444]"
-					}`}
+					className={`relative flex overflow-hidden rounded-sm border font-sans text-[10px] shadow-md select-none ${bounded ? "h-full w-full" : ""} border-[#444]`}
 				>
 					<div
 						className={`flex shrink-0 flex-col justify-around border-r border-[#444] ${bounded ? "p-0" : "px-2 py-2"}`}
 						style={{ width: inputWidth, backgroundColor: palette.side }}
 					>
-						{inputs.map((input) => (
-							<div
-								key={input.id}
-								className="relative mx-1 flex h-5 min-w-0 items-center justify-end"
-							/>
-						))}
+						{!bounded &&
+							inputs.map((input) => (
+								<div
+									key={input.id}
+									className="relative mx-1 flex h-5 min-w-0 items-center justify-end"
+								/>
+							))}
 					</div>
 
 					<div
@@ -120,12 +120,13 @@ export function GHScriptNode({ data, selected }: GHNodeProps) {
 						className={`flex shrink-0 flex-col justify-around border-l border-[#444] ${bounded ? "p-0" : "px-2 py-2"}`}
 						style={{ width: outputWidth, backgroundColor: palette.side }}
 					>
-						{outputs.map((output) => (
-							<div
-								key={output.id}
-								className="relative mx-2 flex h-5 min-w-0 items-center justify-start"
-							/>
-						))}
+						{!bounded &&
+							outputs.map((output) => (
+								<div
+									key={output.id}
+									className="relative mx-2 flex h-5 min-w-0 items-center justify-start"
+								/>
+							))}
 					</div>
 				</div>
 
@@ -141,121 +142,127 @@ export function GHScriptNode({ data, selected }: GHNodeProps) {
 					<Code2 className="h-3 w-3" />
 				</button>
 
-				{inputs.map((input, index) => (
-					<div
-						key={input.id}
-						className="pointer-events-none absolute left-0 flex items-center"
-						style={{
-							top: getPortTop(input, index, inputs.length),
-							width: inputWidth,
-							transform: "translateY(-50%)",
-						}}
-					>
-						<GHHandle
-							variant="detailed"
-							position="left"
-							type="target"
-							id={input.id}
-							detached={bounded}
-						/>
-
+				{inputs.map((input, index) => {
+					return (
 						<div
-							className={`${bounded ? "shrink-0 overflow-hidden" : "ml-1 min-w-0 flex-1 pr-2"} text-[10px]`}
-							style={
-								bounded
-									? {
-											marginLeft: input.labelOffset ?? 0,
-											width: input.labelWidth ?? inputWidth,
-										}
-									: undefined
-							}
+							key={input.id}
+							className="pointer-events-none absolute left-0 flex items-center"
+							style={{
+								top: getPortTop(input, index, inputs.length),
+								width: inputWidth,
+								transform: "translateY(-50%)",
+							}}
 						>
-							<PortLabel
-								port={input}
-								align={bounded ? "center" : "right"}
-								style={{ color: palette.text }}
-								runtimeState={data.runtimeState ?? "normal"}
+							<GHHandle
+								variant="detailed"
+								position="left"
+								type="target"
+								id={input.id}
+								detached={bounded}
+							/>
+
+							<div
+								className={`${bounded ? "shrink-0 overflow-hidden" : "ml-1 min-w-0 flex-1 pr-2"} text-[10px]`}
+								style={
+									bounded
+										? {
+												marginLeft: input.labelOffset ?? 0,
+												width: input.labelWidth ?? inputWidth,
+											}
+										: undefined
+								}
+							>
+								<PortLabel
+									port={input}
+									align={bounded ? "center" : "right"}
+									style={{ color: palette.text }}
+									runtimeState={data.runtimeState ?? "normal"}
+								/>
+							</div>
+						</div>
+					);
+				})}
+
+				{outputs.map((output, index) => {
+					return (
+						<div
+							key={output.id}
+							className={`pointer-events-none absolute right-0 flex items-center text-center ${bounded ? "justify-start" : "justify-end"}`}
+							style={{
+								top: getPortTop(output, index, outputs.length),
+								width: outputWidth,
+								transform: "translateY(-50%)",
+							}}
+						>
+							<div
+								className={`${bounded ? "shrink-0 overflow-hidden" : "mr-1 min-w-0"} text-[10px]`}
+								style={
+									bounded
+										? {
+												marginLeft: output.labelOffset ?? 0,
+												width: output.labelWidth ?? outputWidth,
+											}
+										: undefined
+								}
+							>
+								<PortLabel
+									port={output}
+									align={bounded ? "center" : "right"}
+									style={{ color: palette.text }}
+									runtimeState={data.runtimeState ?? "normal"}
+								/>
+							</div>
+
+							<GHHandle
+								variant="detailed"
+								position="right"
+								type="source"
+								id={output.id}
+								detached={bounded}
 							/>
 						</div>
-					</div>
-				))}
-
-				{outputs.map((output, index) => (
-					<div
-						key={output.id}
-						className={`pointer-events-none absolute right-0 flex items-center text-center ${bounded ? "justify-start" : "justify-end"}`}
-						style={{
-							top: getPortTop(output, index, outputs.length),
-							width: outputWidth,
-							transform: "translateY(-50%)",
-						}}
-					>
-						<div
-							className={`${bounded ? "shrink-0 overflow-hidden" : "mr-1 min-w-0"} text-[10px]`}
-							style={
-								bounded
-									? {
-											marginLeft: output.labelOffset ?? 0,
-											width: output.labelWidth ?? outputWidth,
-										}
-									: undefined
-							}
-						>
-							<PortLabel
-								port={output}
-								align={bounded ? "center" : "right"}
-								style={{ color: palette.text }}
-								runtimeState={data.runtimeState ?? "normal"}
-							/>
-						</div>
-
-						<GHHandle
-							variant="detailed"
-							position="right"
-							type="source"
-							id={output.id}
-							detached={bounded}
-						/>
-					</div>
-				))}
+					);
+				})}
 			</div>
-			<Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-				<DialogContent className="w-[90vw] max-w-3xl gap-0 overflow-hidden p-0">
-					<DialogHeader className="p-4 pb-0">
-						<DialogTitle className="text-sm font-medium">
-							{data.script?.title ?? data.label}
-							<span className="ml-2 font-normal text-neutral-500">
-								— Script
-							</span>
-						</DialogTitle>
-					</DialogHeader>
-					<div className="relative min-w-0 p-4 pt-2">
-						{data.script && (
-							<>
-								<button
-									type="button"
-									onClick={() => {
-										navigator.clipboard.writeText(data.script!.code);
-										setCopied(true);
-										setTimeout(() => setCopied(false), 1500);
-									}}
-									aria-label={copied ? "Copied" : "Copy code"}
-									className="absolute top-4 right-6 z-10 inline-flex h-7 w-7 items-center justify-center rounded-md text-neutral-400 transition-colors hover:bg-neutral-800 hover:text-neutral-100"
-								>
-									{copied ? (
-										<Check className="h-4 w-4" strokeWidth={2.5} />
-									) : (
-										<Copy className="h-3.5 w-3.5" strokeWidth={2} />
-									)}
-								</button>
-								<div className="min-w-0 overflow-x-auto">
-									<ScriptCodeViewer script={data.script} />
-								</div>
-							</>
-						)}
-					</div>
-				</DialogContent>
-			</Dialog>
+			{dialogOpen && (
+				<Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+					<DialogContent className="w-[90vw] max-w-3xl gap-0 overflow-hidden p-0">
+						<DialogHeader className="p-4 pb-0">
+							<DialogTitle className="text-sm font-medium">
+								{data.script?.title ?? data.label}
+								<span className="ml-2 font-normal text-neutral-500">
+									— Script
+								</span>
+							</DialogTitle>
+						</DialogHeader>
+						<div className="relative min-w-0 p-4 pt-2">
+							{data.script && (
+								<>
+									<button
+										type="button"
+										onClick={() => {
+											navigator.clipboard.writeText(data.script!.code);
+											setCopied(true);
+											setTimeout(() => setCopied(false), 1500);
+										}}
+										aria-label={copied ? "Copied" : "Copy code"}
+										className="absolute top-4 right-6 z-10 inline-flex h-7 w-7 items-center justify-center rounded-md text-neutral-400 transition-colors hover:bg-neutral-800 hover:text-neutral-100"
+									>
+										{copied ? (
+											<Check className="h-4 w-4" strokeWidth={2.5} />
+										) : (
+											<Copy className="h-3.5 w-3.5" strokeWidth={2} />
+										)}
+									</button>
+									<div className="min-w-0 overflow-x-auto">
+										<ScriptCodeViewer script={data.script} />
+									</div>
+								</>
+							)}
+						</div>
+					</DialogContent>
+				</Dialog>
+			)}
 		</>
 	);
-}
+});

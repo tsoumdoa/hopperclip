@@ -222,6 +222,13 @@
 		filter: saturate(0.55) drop-shadow(0 0 6px #60a5fa99);
 	}
 
+	/* On large graphs, drop per-node CSS filters and shadows that force
+	   hundreds of GPU offscreen compositing passes during pan/zoom. */
+	.gh-canvas--large .react-flow__node.gh-diff-node {
+		filter: none;
+		transition: none;
+	}
+
 	/* A card saved in this tab: fade in, hold a sky ring, then let it go.
 	   Duration matches CARD_ARRIVAL_MS in src/app/utils/new-card.ts. */
 	.gh-card-arrive {

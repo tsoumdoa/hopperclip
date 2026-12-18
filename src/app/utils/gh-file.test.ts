@@ -2,8 +2,12 @@ import { readFileSync } from "node:fs";
 import { inflateRawSync } from "node:zlib";
 import { expect, test } from "vitest";
 import { buildGhJson } from "parser/src/parser";
-import { ghFileToGhXml } from "./gh-file";
-import { normalizeGhXmlForClipboard, validateGhXml } from "./gh-xml";
+import { decodeAndParseGhFileBuffer, ghFileToGhXml } from "./gh-file";
+import {
+	normalizeGhXmlForClipboard,
+	validateAndParseGhXml,
+	validateGhXml,
+} from "./gh-xml";
 import {
 	GhSizeError,
 	grasshopperBinaryToXml,
@@ -140,3 +144,68 @@ test.each(["007", "1e3", "true", "false"])(
 		expect(Object.values(combine.inputs).map((p) => p.nick)).toContain(value);
 	}
 );
+
+test("validateAndParseGhXml normalizes, validates, and parses with one archive tree", () => {
+	const clipboard = readFileSync(
+		"parser/sand/xmls/csharp-component.xml",
+		"utf8"
+	);
+	const definition = clipboard
+		.replace('<chunks count="1">', '<chunks count="2">')
+		.replace('<chunk name="Clipboard">', '<chunk name="Definition">')
+		.replace(
+			"  </chunks>\n</Archive>",
+			'    <chunk name="Thumbnail"><items count="0"></items></chunk>\n  </chunks>\n</Archive>'
+		);
+
+	const result = validateAndParseGhXml(definition, {
+		normalize: true,
+		includeVisuals: true,
+	});
+	expect(result.ok).toBe(true);
+	if (!result.ok) return;
+
+	expect(result.xml).toBe(normalizeGhXmlForClipboard(definition));
+	expect(result.parsedData).toEqual(
+		buildGhJson(clipboard, { includeVisuals: true })
+	);
+
+	const invalid = validateAndParseGhXml("<Archive><broken");
+	expect(invalid.ok).toBe(false);
+	if (invalid.ok) return;
+	expect(invalid.kind).toBe("validation");
+});
+
+test("decodeAndParseGhFileBuffer decodes native binary .gh archives directly without XML re-parse", async () => {
+	const buffer = native.buffer.slice(
+		native.byteOffset,
+		native.byteOffset + native.byteLength
+	);
+	const direct = await decodeAndParseGhFileBuffer(buffer, "definition.gh");
+	expect(direct.ok).toBe(true);
+	if (!direct.ok) return;
+
+	const legacyXml = await ghFileToGhXml(new File([native], "definition.gh"));
+	expect(direct.xml).toBe(legacyXml);
+	expect(direct.parsedData).toEqual(
+		buildGhJson(legacyXml, { includeVisuals: true })
+	);
+});
+
+test.each([
+	'<extra name="x" name="y"/>',
+	"<extra>A & B</extra>",
+	"<extra>&#x110000;</extra>",
+	"<extra>&#55296;</extra>",
+	"<extra>&#0;</extra>",
+])("rejects malformed XML without throwing: %s", (fragment) => {
+	const xml = readFileSync(
+		"parser/sand/xmls/csharp-component.xml",
+		"utf8"
+	).replace("</Archive>", fragment + "</Archive>");
+	expect(validateGhXml(xml).isValid).toBe(false);
+	expect(validateAndParseGhXml(xml)).toMatchObject({
+		ok: false,
+		kind: "validation",
+	});
+});

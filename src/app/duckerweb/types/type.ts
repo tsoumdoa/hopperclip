@@ -101,9 +101,11 @@ export type DuckerwebState = {
 	nodes: GHNode[];
 	edges: Edge[];
 	error: string;
+	isImporting: boolean;
 	comparisonData: ParsedGrasshopper | null;
 	diffResult: GHDiffResult | null;
 	diffError: string;
+	isDiffing: boolean;
 	fileName: string;
 	comparisonFileName: string;
 	comparisonRejected: boolean;
@@ -124,15 +126,6 @@ export type DuckerwebActions = {
 	setMatchByTypeGuid: (enabled: boolean) => void;
 };
 
-export type DuckerwebImportResult =
-	| {
-			ok: true;
-			parsedData: ParsedGrasshopper;
-			nodes: GHNode[];
-			edges: Edge[];
-	  }
-	| { ok: false; error: string };
-
 export type DuckerwebMainZoneProps = {
 	children: ReactNode;
 	onFileSelected: (file: File) => void;
@@ -145,6 +138,7 @@ export type XmlPasteAreaProps = {
 	isValidXml: boolean;
 	xmlError: string;
 	fileName?: string;
+	isLoading?: boolean;
 	onPaste: () => void;
 	onFileSelected: (file: File) => void;
 	onClear: () => void;

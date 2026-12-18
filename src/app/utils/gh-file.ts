@@ -1,11 +1,18 @@
 import { MAX_COMPRESSED_GH_XML_BYTES } from "@/types/types";
+import { parseGrasshopper } from "parser/src/parser";
+import type { ParsedGrasshopper } from "parser/src/types";
 import { decompress } from "./gzip";
 import {
 	GhSizeError,
+	grasshopperBinaryToArchive,
 	grasshopperBinaryToXml,
 	inflateGrasshopperBinary,
 } from "./gh-binary";
-import { normalizeGhXmlForClipboard } from "./gh-xml";
+import {
+	hasDefinitionObjects,
+	normalizeGhXmlForClipboard,
+	validateAndParseGhXml,
+} from "./gh-xml";
 
 export type GhFileKind = "gh" | "ghx" | "unknown";
 
@@ -74,7 +81,11 @@ async function decompressGhBytes(buffer: ArrayBuffer, filename: string) {
 	}
 }
 
-async function decodeGhFile(buffer: ArrayBuffer, filename: string) {
+async function decodeGhFile<T>(
+	buffer: ArrayBuffer,
+	filename: string,
+	decodeBinary: (bytes: Uint8Array) => T
+) {
 	const bytes = await decompressGhBytes(buffer, filename);
 	const plainText = new TextDecoder("utf-8").decode(bytes);
 	if (looksLikeXml(plainText)) {
@@ -97,13 +108,117 @@ async function decodeGhFile(buffer: ArrayBuffer, filename: string) {
 	}
 
 	try {
-		return grasshopperBinaryToXml(inflated);
+		return decodeBinary(inflated);
 	} catch (err) {
 		if (err instanceof GhSizeError) {
 			throw new GhFileError(err.message, "too-large");
 		}
 		throw new GhFileError(
 			`Failed to decode "${filename}" as a native Grasshopper .gh archive: ${
+				err instanceof Error ? err.message : String(err)
+			}`,
+			"gh"
+		);
+	}
+}
+
+/**
+ * Decode a `.gh` or `.ghx` ArrayBuffer into its raw GhXml string without
+ * running clipboard normalization. Callers that are about to validate and parse
+ * the XML can pair this with `validateAndParseGhXml(rawXml, { normalize: true })`
+ * to avoid parsing large XML payloads multiple times.
+ */
+export async function decodeGhFileBufferToRawXml(
+	buffer: ArrayBuffer,
+	fileName: string
+): Promise<string> {
+	const kind = detectGhFileKind({
+		name: fileName,
+		arrayBuffer: async () => buffer,
+	});
+	if (kind === "unknown") {
+		throw new GhFileError(
+			`Unsupported file "${fileName}". Expected a .gh or .ghx Grasshopper file.`,
+			kind
+		);
+	}
+
+	assertValidFileBuffer(buffer, fileName);
+
+	if (kind === "ghx") {
+		return decodeUtf8(new Uint8Array(buffer), fileName, kind);
+	}
+
+	return decodeGhFile(buffer, fileName, grasshopperBinaryToXml);
+}
+
+export type DecodedAndParsedGhFileResult =
+	| {
+			ok: true;
+			xml: string;
+			parsedData: ParsedGrasshopper;
+	  }
+	| {
+			ok: false;
+			kind: "validation" | "parse";
+			errorMsg: string;
+	  };
+
+/**
+ * Decodes, normalizes, validates, and parses a `.gh` or `.ghx` file buffer in
+ * the fewest possible passes. Native binary `.gh` files bypass XML re-parsing
+ * entirely by converting binary chunks straight to `ParsedGrasshopper`.
+ */
+export async function decodeAndParseGhFileBuffer(
+	buffer: ArrayBuffer,
+	fileName: string
+): Promise<DecodedAndParsedGhFileResult> {
+	const kind = detectGhFileKind({
+		name: fileName,
+		arrayBuffer: async () => buffer,
+	});
+	if (kind === "unknown") {
+		throw new GhFileError(
+			`Unsupported file "${fileName}". Expected a .gh or .ghx Grasshopper file.`,
+			kind
+		);
+	}
+
+	assertValidFileBuffer(buffer, fileName);
+
+	if (kind === "ghx") {
+		const rawXml = decodeUtf8(new Uint8Array(buffer), fileName, kind);
+		return validateAndParseGhXml(rawXml, {
+			normalize: true,
+			includeVisuals: true,
+		});
+	}
+
+	const archive = await decodeGhFile(
+		buffer,
+		fileName,
+		grasshopperBinaryToArchive
+	);
+	if (typeof archive === "string")
+		return validateAndParseGhXml(archive, { normalize: true });
+	try {
+		const { xml, parsedXml } = archive;
+		if (!hasDefinitionObjects(parsedXml)) {
+			return {
+				ok: false,
+				kind: "validation",
+				errorMsg: "Grasshopper archive is missing DefinitionObjects",
+			};
+		}
+
+		const parsedData = parseGrasshopper(parsedXml, { includeVisuals: true });
+		return { ok: true, xml, parsedData };
+	} catch (err) {
+		if (err instanceof GhSizeError) {
+			throw new GhFileError(err.message, "too-large");
+		}
+		throw new GhFileError(
+			`Failed to decode "${fileName}" as a native Grasshopper .gh archive: ${
 				err instanceof Error ? err.message : String(err)
 			}`,
 			"gh"
@@ -140,12 +255,7 @@ export async function ghFileToGhXml(
 	}
 
 	const buffer = await file.arrayBuffer();
-	assertValidFileBuffer(buffer, file.name);
-
-	const view = new Uint8Array(buffer);
-	if (kind === "ghx") {
-		return normalizeGhXmlForClipboard(decodeUtf8(view, file.name, kind));
-	}
-
-	return normalizeGhXmlForClipboard(await decodeGhFile(buffer, file.name));
+	return normalizeGhXmlForClipboard(
+		await decodeGhFileBufferToRawXml(buffer, file.name)
+	);
 }

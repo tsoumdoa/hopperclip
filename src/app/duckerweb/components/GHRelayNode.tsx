@@ -1,10 +1,14 @@
+import { memo } from "react";
 import type { GHNodeProps } from "../types/type";
 import { runtimePalette } from "../lib/runtime-palette";
 import { GHHandle } from "./Handle";
 import { HandlePosition } from "./HandlePosition";
 import { PortLabel } from "./PortOptions";
 
-export function GHRelayNode({ data, selected }: GHNodeProps) {
+export const GHRelayNode = memo(function GHRelayNode({
+	data,
+	selected,
+}: GHNodeProps) {
 	const output = data.outputs[0];
 	const bounded = data.usesGrasshopperBounds === true;
 	const palette = runtimePalette(data.runtimeState ?? "normal");
@@ -54,4 +58,4 @@ export function GHRelayNode({ data, selected }: GHNodeProps) {
 			</HandlePosition>
 		</div>
 	);
-}
+});

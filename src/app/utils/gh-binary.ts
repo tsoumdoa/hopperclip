@@ -1,4 +1,6 @@
+import { SKIPPED_DEEP_CHUNKS } from "parser/src/fast-gh-xml";
 import { Inflate } from "pako";
+import type { ParsedXml } from "parser/src/parser";
 import { MAX_DECOMPRESSED_GH_XML_BYTES } from "@/types/types";
 
 export class GhSizeError extends Error {
@@ -112,10 +114,18 @@ const TYPE_NAMES: Record<number, string> = {
 	80: "gh_version",
 };
 
+const BYTE_TO_HEX = Array.from({ length: 256 }, (_, i) =>
+	i.toString(16).padStart(2, "0")
+);
+
 class GhBinaryReader {
 	private offset = 0;
+	private readonly view: DataView;
+	private readonly utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 
-	constructor(private readonly bytes: Uint8Array) {}
+	constructor(private readonly bytes: Uint8Array) {
+		this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	}
 
 	get done() {
 		return this.offset === this.bytes.byteLength;
@@ -327,24 +337,16 @@ class GhBinaryReader {
 
 	private readInt32() {
 		this.ensure(4);
-		const view = new DataView(
-			this.bytes.buffer,
-			this.bytes.byteOffset + this.offset,
-			4
-		);
+		const value = this.view.getInt32(this.offset, true);
 		this.offset += 4;
-		return view.getInt32(0, true);
+		return value;
 	}
 
 	private readUInt32() {
 		this.ensure(4);
-		const view = new DataView(
-			this.bytes.buffer,
-			this.bytes.byteOffset + this.offset,
-			4
-		);
+		const value = this.view.getUint32(this.offset, true);
 		this.offset += 4;
-		return view.getUint32(0, true);
+		return value;
 	}
 
 	private readInt64() {
@@ -355,24 +357,16 @@ class GhBinaryReader {
 
 	private readFloat32() {
 		this.ensure(4);
-		const view = new DataView(
-			this.bytes.buffer,
-			this.bytes.byteOffset + this.offset,
-			4
-		);
+		const value = this.view.getFloat32(this.offset, true);
 		this.offset += 4;
-		return view.getFloat32(0, true);
+		return value;
 	}
 
 	private readFloat64() {
 		this.ensure(8);
-		const view = new DataView(
-			this.bytes.buffer,
-			this.bytes.byteOffset + this.offset,
-			8
-		);
+		const value = this.view.getFloat64(this.offset, true);
 		this.offset += 8;
-		return view.getFloat64(0, true);
+		return value;
 	}
 
 	private readDecimal() {
@@ -391,19 +385,27 @@ class GhBinaryReader {
 
 	private readGuid() {
 		this.ensure(16);
-		const start = this.bytes.byteOffset + this.offset;
-		const view = new DataView(this.bytes.buffer, start, 16);
-		const tail = Array.from(this.bytes.slice(this.offset + 8, this.offset + 16))
-			.map((byte) => byte.toString(16).padStart(2, "0"))
-			.join("");
+		const o = this.offset;
+		const b = this.bytes;
+		const p1 = this.view.getUint32(o, true).toString(16).padStart(8, "0");
+		const p2 = this.view
+			.getUint16(o + 4, true)
+			.toString(16)
+			.padStart(4, "0");
+		const p3 = this.view
+			.getUint16(o + 6, true)
+			.toString(16)
+			.padStart(4, "0");
+		const p4 = BYTE_TO_HEX[b[o + 8]] + BYTE_TO_HEX[b[o + 9]];
+		const p5 =
+			BYTE_TO_HEX[b[o + 10]] +
+			BYTE_TO_HEX[b[o + 11]] +
+			BYTE_TO_HEX[b[o + 12]] +
+			BYTE_TO_HEX[b[o + 13]] +
+			BYTE_TO_HEX[b[o + 14]] +
+			BYTE_TO_HEX[b[o + 15]];
 		this.offset += 16;
-		return [
-			view.getUint32(0, true).toString(16).padStart(8, "0"),
-			view.getUint16(4, true).toString(16).padStart(4, "0"),
-			view.getUint16(6, true).toString(16).padStart(4, "0"),
-			tail.slice(0, 4),
-			tail.slice(4),
-		].join("-");
+		return `${p1}-${p2}-${p3}-${p4}-${p5}`;
 	}
 
 	private readByteArray() {
@@ -439,8 +441,8 @@ class GhBinaryReader {
 			throw new Error("Invalid Grasshopper binary string length");
 		}
 		this.ensure(length);
-		const value = new TextDecoder("utf-8", { fatal: true }).decode(
-			this.bytes.slice(this.offset, this.offset + length)
+		const value = this.utf8Decoder.decode(
+			this.bytes.subarray(this.offset, this.offset + length)
 		);
 		this.offset += length;
 		return value;
@@ -693,6 +695,136 @@ export function inflateGrasshopperBinary(
 	return result;
 }
 
+function normalizeBinaryArchiveForClipboard(root: GhChunk): GhChunk {
+	if (root.chunks.some((chunk) => chunk.name === "Clipboard")) {
+		return root;
+	}
+	const definition = root.chunks.find((chunk) => chunk.name === "Definition");
+	if (!definition) return root;
+	return {
+		...root,
+		chunks: [{ ...definition, name: "Clipboard" }],
+	};
+}
+
+function ghItemToParsedXmlItem(item: GhItem): Record<string, unknown> {
+	const typeName = TYPE_NAMES[item.typeCode] ?? "gh_unknown";
+	const out: Record<string, unknown> = {
+		name: item.name,
+		type_name: typeName,
+		type_code: String(item.typeCode),
+	};
+	if (item.index >= 0) {
+		out.index = String(item.index);
+	}
+
+	const value = item.value;
+	if (typeof value === "string") {
+		const trimmed = value.replace(/\r\n?/g, "\n").trim();
+		if (trimmed.length > 0) out["#text"] = trimmed;
+	} else if (typeof value === "number") {
+		out["#text"] = formatNumber(value);
+	} else if (typeof value === "boolean") {
+		out["#text"] = value ? "true" : "false";
+	} else if (typeof value === "bigint") {
+		out["#text"] = value.toString();
+	} else if (value instanceof Uint8Array) {
+		out.stream = {
+			length: String(value.byteLength),
+			"#text": bytesToBase64(value),
+		};
+	} else {
+		switch (value.kind) {
+			case "doublearray":
+				out.stream = {
+					length: String(value.values.length),
+					"#text": bytesToBase64(doublesToBytes(value.values)),
+				};
+				break;
+			case "version":
+				out.Major = String(value.major);
+				out.Minor = String(value.minor);
+				out.Revision = String(value.revision);
+				break;
+			case "point":
+			case "pointf":
+				out.X = formatNumber(value.x);
+				out.Y = formatNumber(value.y);
+				break;
+			case "rectangle":
+			case "rectanglef":
+				out.X = formatNumber(value.x);
+				out.Y = formatNumber(value.y);
+				out.W = formatNumber(value.width);
+				out.H = formatNumber(value.height);
+				break;
+			case "color":
+				out.ARGB = `${value.alpha};${value.red};${value.green};${value.blue}`;
+				break;
+			default:
+				break;
+		}
+	}
+
+	return out;
+}
+
+function ghChunkToParsedXmlChunk(
+	chunk: GhChunk,
+	depth: number
+): Record<string, unknown> {
+	const out: Record<string, unknown> = { name: chunk.name };
+	if (chunk.index >= 0) {
+		out.index = String(chunk.index);
+	}
+	if (chunk.items.length > 0) {
+		out.items = {
+			count: String(chunk.items.length),
+			item: chunk.items.map(ghItemToParsedXmlItem),
+		};
+	}
+	if (chunk.chunks.length > 0) {
+		const children: Record<string, unknown>[] = [];
+		for (const child of chunk.chunks) {
+			if (depth >= 2 && SKIPPED_DEEP_CHUNKS.has(child.name)) continue;
+			children.push(ghChunkToParsedXmlChunk(child, depth + 1));
+		}
+		if (children.length > 0) {
+			out.chunks = {
+				count: String(children.length),
+				chunk: children,
+			};
+		}
+	}
+	return out;
+}
+
+function archiveToParsedXml(root: GhChunk): ParsedXml {
+	return {
+		Archive: {
+			name: root.name,
+			...(root.items.length > 0
+				? {
+						items: {
+							count: String(root.items.length),
+							item: root.items.map(ghItemToParsedXmlItem),
+						},
+					}
+				: {}),
+			...(root.chunks.length > 0
+				? {
+						chunks: {
+							count: String(root.chunks.length),
+							chunk: root.chunks.map((chunk) =>
+								ghChunkToParsedXmlChunk(chunk, 1)
+							),
+						},
+					}
+				: {}),
+		},
+	};
+}
+
 export function grasshopperBinaryToXml(
 	bytes: Uint8Array,
 	maxOutputBytes = MAX_DECOMPRESSED_GH_XML_BYTES
@@ -705,4 +837,27 @@ export function grasshopperBinaryToXml(
 	}
 
 	return archiveToXml(root, maxOutputBytes);
+}
+
+/**
+ * Decodes a native binary Grasshopper archive directly into both clipboard-ready
+ * XML and a `ParsedXml` tree in one pass, avoiding an XML serialize -> re-parse
+ * round-trip on large `.gh` files.
+ */
+export function grasshopperBinaryToArchive(
+	bytes: Uint8Array,
+	maxOutputBytes = MAX_DECOMPRESSED_GH_XML_BYTES
+): { xml: string; parsedXml: ParsedXml } {
+	const reader = new GhBinaryReader(bytes);
+	const root = reader.readChunk();
+
+	if (!reader.done) {
+		throw new Error("Unexpected trailing bytes in Grasshopper binary archive");
+	}
+
+	const normalizedRoot = normalizeBinaryArchiveForClipboard(root);
+	return {
+		xml: archiveToXml(normalizedRoot, maxOutputBytes),
+		parsedXml: archiveToParsedXml(normalizedRoot),
+	};
 }

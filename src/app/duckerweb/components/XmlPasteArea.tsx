@@ -26,12 +26,14 @@ const capabilities = [
 function EmptyDropZone(props: {
 	modifier: string;
 	xmlError: string;
+	isLoading?: boolean;
 	onPaste: () => void;
 	onBrowse: () => void;
 	onLoadSample?: () => Promise<void>;
 	children: ReactNode;
 }) {
 	const [loadingSample, setLoadingSample] = useState(false);
+	const busy = Boolean(props.isLoading || loadingSample);
 
 	const handleSample = async () => {
 		if (!props.onLoadSample) return;
@@ -48,15 +50,30 @@ function EmptyDropZone(props: {
 			<div />
 			<div className="flex flex-col items-center">
 				<div className="mb-5 flex size-16 items-center justify-center rounded-2xl border border-green-300/20 bg-green-300/[0.07] shadow-[0_0_40px_-10px] shadow-green-300/40">
-					<FileUp className="size-7 text-green-300" aria-hidden />
+					{busy ? (
+						<Loader2
+							className="size-7 animate-spin text-green-300"
+							aria-hidden
+						/>
+					) : (
+						<FileUp className="size-7 text-green-300" aria-hidden />
+					)}
 				</div>
 				<p className="text-xl font-semibold tracking-tight text-neutral-50">
-					Drop a .gh or .ghx file anywhere
+					{busy
+						? "Parsing Grasshopper definition..."
+						: "Drop a .gh or .ghx file anywhere"}
 				</p>
 				<p className="mt-2 flex flex-wrap items-center justify-center gap-1.5 text-sm text-neutral-500">
-					or copy components in Grasshopper and press
-					<Kbd>{props.modifier}</Kbd>
-					<Kbd>V</Kbd>
+					{busy ? (
+						"Large definitions parse in the background so the page stays responsive."
+					) : (
+						<>
+							or copy components in Grasshopper and press
+							<Kbd>{props.modifier}</Kbd>
+							<Kbd>V</Kbd>
+						</>
+					)}
 				</p>
 
 				{props.xmlError.length > 0 && (
@@ -129,6 +146,7 @@ export function XmlPasteArea({
 	isValidXml,
 	xmlError,
 	fileName,
+	isLoading,
 	onPaste,
 	onFileSelected,
 	onClear,
@@ -150,10 +168,17 @@ export function XmlPasteArea({
 		return (
 			<div className="contents">
 				<div className="flex min-w-0 flex-wrap items-center gap-2">
-					<span className="inline-flex items-center gap-1.5 px-1 text-xs font-medium whitespace-nowrap text-green-300">
-						<span aria-hidden>✓</span>
-						GhXml validated
-					</span>
+					{isLoading ? (
+						<span className="inline-flex items-center gap-1.5 px-1 text-xs font-medium whitespace-nowrap text-neutral-300">
+							<Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
+							Parsing...
+						</span>
+					) : (
+						<span className="inline-flex items-center gap-1.5 px-1 text-xs font-medium whitespace-nowrap text-green-300">
+							<span aria-hidden>✓</span>
+							GhXml validated
+						</span>
+					)}
 					<div className="flex min-w-0 items-center gap-1 border-r border-neutral-800 pr-2">
 						<span
 							className="max-w-48 truncate text-xs font-medium text-neutral-300"
@@ -220,6 +245,7 @@ export function XmlPasteArea({
 		<EmptyDropZone
 			modifier={modifier}
 			xmlError={xmlError}
+			isLoading={isLoading}
 			onPaste={onPaste}
 			onBrowse={() => inputRef.current?.click()}
 			onLoadSample={onLoadSample}

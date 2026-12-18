@@ -1,11 +1,22 @@
+import { memo } from "react";
 import type { ParsedComponent } from "../types/type";
 
-export function ComponentCard({ component }: { component: ParsedComponent }) {
+export const ComponentCard = memo(function ComponentCard({
+	component,
+}: {
+	component: ParsedComponent;
+}) {
 	const inputs = Object.values(component.inputs);
 	const outputs = Object.values(component.outputs);
 
 	return (
-		<div className="rounded-lg border border-neutral-800 bg-neutral-900 p-4">
+		<div
+			className="rounded-lg border border-neutral-800 bg-neutral-900 p-4"
+			style={{
+				contentVisibility: "auto",
+				containIntrinsicSize: "auto 180px",
+			}}
+		>
 			<h3 className="mb-1 text-lg font-semibold text-white">
 				{component.nickName}
 			</h3>
@@ -62,4 +73,4 @@ export function ComponentCard({ component }: { component: ParsedComponent }) {
 			)}
 		</div>
 	);
-}
+});

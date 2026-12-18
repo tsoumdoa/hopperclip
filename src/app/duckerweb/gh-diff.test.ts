@@ -4,6 +4,10 @@ import type { ParsedGrasshopper } from "parser/src/types";
 import { describe, expect, test } from "vitest";
 import { diffGrasshopper, resolveDiffComparison } from "./gh-diff";
 import { NEWLY_PLACED_CHANGE } from "./lib/gh-diff/component-diff";
+import {
+	indexDefinition,
+	resolveEndpointComponent,
+} from "./lib/gh-diff/definition-index";
 
 function fixture(path: string): ParsedGrasshopper {
 	return buildGhJson(fs.readFileSync(path, "utf8"), {
@@ -168,5 +172,35 @@ describe("diffGrasshopper", () => {
 				"freshly-placed",
 			].sort()
 		);
+	});
+
+	test("resolves dotted component IDs longest-prefix-first and remaps diff node handles", () => {
+		const base = fixture("parser/sand/xmls/brep-area-Wire.xml");
+		const dotted = clone(base);
+		const [firstKey] = Object.keys(dotted.components);
+		const original = dotted.components[firstKey];
+		dotted.components["Panel"] = { ...original, id: "Panel" };
+		dotted.components["Panel.v2"] = {
+			...original,
+			id: "Panel.v2",
+			instanceGuid: "dotted-guid",
+		};
+		const indexed = indexDefinition(dotted);
+
+		expect(resolveEndpointComponent(indexed, "Panel.v2.out")).toBe("Panel.v2");
+		expect(resolveEndpointComponent(indexed, "Panel.out")).toBe("Panel");
+		expect(resolveEndpointComponent(indexed, "Panel.v2")).toBe("Panel.v2");
+		expect(resolveEndpointComponent(indexed, "Missing.out")).toBeUndefined();
+
+		const diff = diffGrasshopper(base, base);
+		for (const node of diff.nodes) {
+			const portIds = new Set([
+				...node.data.inputs.map((p) => p.id),
+				...node.data.outputs.map((p) => p.id),
+			]);
+			for (const handle of node.handles ?? []) {
+				expect(portIds.has(handle.id ?? "")).toBe(true);
+			}
+		}
 	});
 });
