@@ -1,11 +1,14 @@
 import { MAX_COMPRESSED_GH_XML_BYTES } from "@/types/types";
+import { parseGrasshopper } from "parser/src/parser";
+import type { ParsedGrasshopper } from "parser/src/types";
 import { decompress } from "./gzip";
 import {
 	GhSizeError,
+	grasshopperBinaryToArchive,
 	grasshopperBinaryToXml,
 	inflateGrasshopperBinary,
 } from "./gh-binary";
-import { normalizeGhXmlForClipboard } from "./gh-xml";
+import { normalizeGhXmlForClipboard, validateAndParseGhXml } from "./gh-xml";
 
 export type GhFileKind = "gh" | "ghx" | "unknown";
 
@@ -139,6 +142,115 @@ export async function decodeGhFileBufferToRawXml(
 	}
 
 	return decodeGhFile(buffer, fileName);
+}
+
+export type DecodedAndParsedGhFileResult =
+	| {
+			ok: true;
+			xml: string;
+			parsedData: ParsedGrasshopper;
+	  }
+	| {
+			ok: false;
+			kind: "validation" | "parse";
+			errorMsg: string;
+	  };
+
+/**
+ * Decodes, normalizes, validates, and parses a `.gh` or `.ghx` file buffer in
+ * the fewest possible passes. Native binary `.gh` files bypass XML re-parsing
+ * entirely by converting binary chunks straight to `ParsedGrasshopper`.
+ */
+export async function decodeAndParseGhFileBuffer(
+	buffer: ArrayBuffer,
+	fileName: string
+): Promise<DecodedAndParsedGhFileResult> {
+	const kind = detectGhFileKind({
+		name: fileName,
+		arrayBuffer: async () => buffer,
+	});
+	if (kind === "unknown") {
+		throw new GhFileError(
+			`Unsupported file "${fileName}". Expected a .gh or .ghx Grasshopper file.`,
+			kind
+		);
+	}
+
+	assertValidFileBuffer(buffer, fileName);
+
+	if (kind === "ghx") {
+		const rawXml = decodeUtf8(new Uint8Array(buffer), fileName, kind);
+		return validateAndParseGhXml(rawXml, {
+			normalize: true,
+			includeVisuals: true,
+		});
+	}
+
+	const bytes = await decompressGhBytes(buffer, fileName);
+	const plainText = new TextDecoder("utf-8").decode(bytes);
+	if (looksLikeXml(plainText)) {
+		const rawXml = decodeUtf8(bytes, fileName, "gh");
+		return validateAndParseGhXml(rawXml, {
+			normalize: true,
+			includeVisuals: true,
+		});
+	}
+
+	let inflated: Uint8Array;
+	try {
+		inflated = inflateGrasshopperBinary(bytes.buffer as ArrayBuffer);
+	} catch (err) {
+		if (err instanceof GhSizeError) {
+			throw new GhFileError(err.message, "too-large");
+		}
+		return validateAndParseGhXml(plainText, {
+			normalize: true,
+			includeVisuals: true,
+		});
+	}
+
+	const inflatedText = new TextDecoder("utf-8").decode(inflated);
+	if (looksLikeXml(inflatedText)) {
+		const rawXml = decodeUtf8(inflated, fileName, "gh");
+		return validateAndParseGhXml(rawXml, {
+			normalize: true,
+			includeVisuals: true,
+		});
+	}
+
+	try {
+		const { xml, parsedXml } = grasshopperBinaryToArchive(inflated);
+		const archiveChunks = parsedXml.Archive?.chunks?.chunk ?? [];
+		const definition = archiveChunks.find(
+			(chunk) =>
+				chunk.name === "Clipboard" ||
+				chunk.name === "Definition" ||
+				chunk.name === "Archive"
+		);
+		const definitionObjects = definition?.chunks?.chunk?.find(
+			(chunk) => chunk.name === "DefinitionObjects"
+		);
+		if (!definition || !definitionObjects) {
+			return {
+				ok: false,
+				kind: "validation",
+				errorMsg: "Grasshopper archive is missing DefinitionObjects",
+			};
+		}
+
+		const parsedData = parseGrasshopper(parsedXml, { includeVisuals: true });
+		return { ok: true, xml, parsedData };
+	} catch (err) {
+		if (err instanceof GhSizeError) {
+			throw new GhFileError(err.message, "too-large");
+		}
+		throw new GhFileError(
+			`Failed to decode "${fileName}" as a native Grasshopper .gh archive: ${
+				err instanceof Error ? err.message : String(err)
+			}`,
+			"gh"
+		);
+	}
 }
 
 /**

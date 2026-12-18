@@ -8,7 +8,7 @@ import {
 } from "../duckerweb/gh-diff";
 import { generateFlowData } from "../duckerweb/gh-flow-generator";
 import type { GHNode } from "../duckerweb/types/type";
-import { decodeGhFileBufferToRawXml, GhFileError } from "../utils/gh-file";
+import { decodeAndParseGhFileBuffer, GhFileError } from "../utils/gh-file";
 import {
 	normalizeGhXmlForClipboard,
 	validateAndParseGhXml,
@@ -240,15 +240,40 @@ export async function executeGhFlowWorkerTaskAsync<
 >(payload: T): Promise<GhFlowWorkerResultMap[T["type"]]> {
 	if (payload.type === "duckerwebImportFile") {
 		try {
-			const rawXml = await decodeGhFileBufferToRawXml(
+			const result = await decodeAndParseGhFileBuffer(
 				payload.buffer,
 				payload.fileName
 			);
-			return executeDuckerwebXmlImport(rawXml, {
-				source: "file",
-				includeFlow: payload.includeFlow,
-				normalize: true,
-			}) as GhFlowWorkerResultMap[T["type"]];
+			if (!result.ok) {
+				return {
+					ok: false,
+					error:
+						result.kind === "validation"
+							? `Selected GhXml is not valid: \n${result.errorMsg}`
+							: `Failed to parse XML: ${result.errorMsg}`,
+				} as GhFlowWorkerResultMap[T["type"]];
+			}
+
+			if (!payload.includeFlow) {
+				const out: DuckerwebWorkerImportResult = {
+					ok: true,
+					xml: result.xml,
+					parsedData: result.parsedData,
+					nodes: [],
+					edges: [],
+				};
+				return out as GhFlowWorkerResultMap[T["type"]];
+			}
+
+			const flowData = generateFlowData(result.parsedData);
+			const out: DuckerwebWorkerImportResult = {
+				ok: true,
+				xml: result.xml,
+				parsedData: result.parsedData,
+				nodes: flowData.nodes,
+				edges: flowData.edges,
+			};
+			return out as GhFlowWorkerResultMap[T["type"]];
 		} catch (err) {
 			return {
 				ok: false,

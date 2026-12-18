@@ -7,6 +7,7 @@ import {
 	buildConnectedHandleSet,
 	isHandleConnected,
 } from "./flow-perf-context";
+import { buildOverviewScene, hitTestOverviewNode } from "./GHOverviewCanvas";
 import {
 	LARGE_GRAPH_EDGE_THRESHOLD,
 	LARGE_GRAPH_NODE_THRESHOLD,
@@ -138,5 +139,30 @@ describe("pre-computed node dimensions and handles", () => {
 				(node.data.inputs?.length ?? 0) + (node.data.outputs?.length ?? 0);
 			expect(node.handles?.length).toBe(expectedCount);
 		}
+	});
+});
+
+describe("overview canvas scene indexing and hit testing", () => {
+	test("indexes bounds, groups, diff rings, edges, and hit-tests topmost node", () => {
+		const xml = readFileSync("parser/sand/xmls/three-grouped.xml", "utf8");
+		const parsed = buildGhJson(xml, { includeVisuals: true });
+		const { nodes, edges } = generateFlowData(parsed);
+
+		const scene = buildOverviewScene(nodes, edges);
+		expect(scene.groups.length).toBeGreaterThan(0);
+		expect(scene.nodes.length).toBeGreaterThan(0);
+		expect(scene.bounds).not.toBeNull();
+		expect(scene.bounds!.width).toBeGreaterThan(0);
+		expect(scene.bounds!.height).toBeGreaterThan(0);
+
+		const target = scene.nodes[0];
+		expect(
+			hitTestOverviewNode(
+				scene,
+				target.x + target.w / 2,
+				target.y + target.h / 2
+			)
+		).toBe(target.id);
+		expect(hitTestOverviewNode(scene, -999999, -999999)).toBeNull();
 	});
 });

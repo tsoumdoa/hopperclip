@@ -3,8 +3,10 @@ import {
 	useCallback,
 	useEffect,
 	useMemo,
+	useRef,
 	useState,
 	type MouseEvent as ReactMouseEvent,
+	type MutableRefObject,
 } from "react";
 import {
 	ReactFlow,
@@ -12,6 +14,7 @@ import {
 	BackgroundVariant,
 	Controls,
 	Panel,
+	getViewportForBounds,
 	useReactFlow,
 	useViewportStore,
 	type Edge,
@@ -36,11 +39,23 @@ import { GHEdge } from "./GHEdge";
 import { GHCanvasOrigin } from "./GHCanvasOrigin";
 import { withPluginHint } from "./GHPluginNode";
 import {
+	buildOverviewScene,
+	GHOverviewCanvas,
+	hitTestOverviewNode,
+	type OverviewScene,
+} from "./GHOverviewCanvas";
+import {
 	buildConnectedHandleSet,
 	ConnectedHandlesContext,
 	LowDetailContext,
 } from "./flow-perf-context";
 import type { GHFlowCanvasProps, GHNode } from "../types/type";
+
+const EMPTY_NODES: GHNode[] = [];
+const EMPTY_EDGES: Edge[] = [];
+const MIN_ZOOM = 0.1;
+const MAX_ZOOM = 4;
+const FIT_VIEW_PADDING = 0.0833;
 
 export const LARGE_GRAPH_NODE_THRESHOLD = 150;
 export const LARGE_GRAPH_EDGE_THRESHOLD = 250;
@@ -138,18 +153,94 @@ const PRO_OPTIONS = {
 	hideAttribution: true,
 } as const;
 
-function FocusOnNode({ focus }: { focus: GHFlowCanvasProps["focus"] }) {
-	const { fitView } = useReactFlow();
+function FocusOnNode({
+	focus,
+	overviewScene,
+}: {
+	focus: GHFlowCanvasProps["focus"];
+	overviewScene: OverviewScene | null;
+}) {
+	const { fitView, fitBounds } = useReactFlow();
 
 	useEffect(() => {
 		if (!focus) return;
+		const target = overviewScene?.nodeById.get(focus.nodeId);
+		if (target) {
+			void fitBounds(
+				{ x: target.x, y: target.y, width: target.w, height: target.h },
+				{ duration: 350, padding: 0.1429 }
+			);
+			return;
+		}
 		fitView({
 			nodes: [{ id: focus.nodeId }],
 			duration: 350,
 			padding: "14.29%",
 			maxZoom: 1.2,
 		});
-	}, [focus, fitView]);
+	}, [focus, fitBounds, fitView, overviewScene]);
+
+	return null;
+}
+
+function LargeGraphViewportController({
+	enabled,
+	nodes,
+	overviewScene,
+	fitAllRef,
+	screenToFlowRef,
+}: {
+	enabled: boolean;
+	nodes: GHNode[];
+	overviewScene: OverviewScene | null;
+	fitAllRef: MutableRefObject<(() => void) | null>;
+	screenToFlowRef: MutableRefObject<
+		((point: { x: number; y: number }) => { x: number; y: number }) | null
+	>;
+}) {
+	const { setViewport, screenToFlowPosition } = useReactFlow();
+	const width = useViewportStore((state) => state.width);
+	const height = useViewportStore((state) => state.height);
+	const fittedNodesRef = useRef<GHNode[] | null>(null);
+
+	useEffect(() => {
+		screenToFlowRef.current = screenToFlowPosition;
+		return () => {
+			screenToFlowRef.current = null;
+		};
+	}, [screenToFlowPosition, screenToFlowRef]);
+
+	const fitToBounds = useCallback(() => {
+		const bounds = overviewScene?.bounds;
+		if (!bounds || width <= 0 || height <= 0) return;
+		const viewport = getViewportForBounds(
+			bounds,
+			width,
+			height,
+			MIN_ZOOM,
+			MAX_ZOOM,
+			FIT_VIEW_PADDING
+		);
+		void setViewport(viewport);
+	}, [overviewScene, width, height, setViewport]);
+
+	useEffect(() => {
+		fitAllRef.current = enabled ? fitToBounds : null;
+		return () => {
+			fitAllRef.current = null;
+		};
+	}, [enabled, fitAllRef, fitToBounds]);
+
+	useEffect(() => {
+		if (!enabled) {
+			fittedNodesRef.current = null;
+			return;
+		}
+		if (width <= 0 || height <= 0 || !overviewScene?.bounds) return;
+		if (fittedNodesRef.current === nodes) return;
+		fittedNodesRef.current = nodes;
+		fitToBounds();
+	}, [enabled, nodes, overviewScene, width, height, fitToBounds]);
 
 	return null;
 }
@@ -181,12 +272,17 @@ function ZoomDetailSync({
 export function GHFlowCanvas({ nodes, edges, focus }: GHFlowCanvasProps) {
 	const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
 	const [revealHiddenWires, setRevealHiddenWires] = useState(false);
+	const fitAllRef = useRef<(() => void) | null>(null);
+	const screenToFlowRef = useRef<
+		((point: { x: number; y: number }) => { x: number; y: number }) | null
+	>(null);
 
 	const onlyRenderVisibleElements = shouldOnlyRenderVisibleElements(
 		nodes.length,
 		edges.length
 	);
 	const [isLowDetail, setIsLowDetail] = useState(onlyRenderVisibleElements);
+	const isOverviewMode = onlyRenderVisibleElements && isLowDetail;
 
 	useEffect(() => {
 		setSelectedNodeId(null);
@@ -213,6 +309,13 @@ export function GHFlowCanvas({ nodes, edges, focus }: GHFlowCanvasProps) {
 		() => buildConnectedHandleSet(edges),
 		[edges]
 	);
+	const overviewScene = useMemo(
+		() =>
+			onlyRenderVisibleElements
+				? buildOverviewScene(nodes, visibleEdges)
+				: null,
+		[onlyRenderVisibleElements, nodes, visibleEdges]
+	);
 
 	const handleNodeClick = useCallback(
 		(_: ReactMouseEvent, node: GHNode) => {
@@ -221,12 +324,31 @@ export function GHFlowCanvas({ nodes, edges, focus }: GHFlowCanvasProps) {
 		},
 		[hasHiddenWires]
 	);
-	const handlePaneClick = useCallback(() => {
-		if (!hasHiddenWires) return;
-		setSelectedNodeId(null);
-	}, [hasHiddenWires]);
+	const handlePaneClick = useCallback(
+		(event: ReactMouseEvent) => {
+			if (!hasHiddenWires) return;
+			if (isOverviewMode && overviewScene && screenToFlowRef.current) {
+				const flowPoint = screenToFlowRef.current({
+					x: event.clientX,
+					y: event.clientY,
+				});
+				const hitId = hitTestOverviewNode(
+					overviewScene,
+					flowPoint.x,
+					flowPoint.y
+				);
+				setSelectedNodeId(hitId);
+				return;
+			}
+			setSelectedNodeId(null);
+		},
+		[hasHiddenWires, isOverviewMode, overviewScene]
+	);
 	const handleToggleHiddenWires = useCallback(() => {
 		setRevealHiddenWires((current) => !current);
+	}, []);
+	const handleControlsFitView = useCallback(() => {
+		fitAllRef.current?.();
 	}, []);
 
 	const containerClass = [
@@ -242,15 +364,15 @@ export function GHFlowCanvas({ nodes, edges, focus }: GHFlowCanvasProps) {
 			<ConnectedHandlesContext.Provider value={connectedHandles}>
 				<LowDetailContext.Provider value={isLowDetail}>
 					<ReactFlow
-						nodes={nodes}
-						edges={visibleEdges}
+						nodes={isOverviewMode ? EMPTY_NODES : nodes}
+						edges={isOverviewMode ? EMPTY_EDGES : visibleEdges}
 						nodeTypes={nodeTypes}
 						edgeTypes={edgeTypes}
 						defaultEdgeOptions={DEFAULT_EDGE_OPTIONS}
-						fitView
+						fitView={!onlyRenderVisibleElements}
 						fitViewOptions={FIT_VIEW_OPTIONS}
-						minZoom={0.1}
-						maxZoom={4}
+						minZoom={MIN_ZOOM}
+						maxZoom={MAX_ZOOM}
 						proOptions={PRO_OPTIONS}
 						forceColorMode="dark"
 						nodesDraggable={false}
@@ -269,7 +391,17 @@ export function GHFlowCanvas({ nodes, edges, focus }: GHFlowCanvasProps) {
 							color="#bbb8af"
 						/>
 						<GHCanvasOrigin />
-						<Controls />
+						{isOverviewMode && overviewScene && (
+							<GHOverviewCanvas
+								scene={overviewScene}
+								selectedNodeId={selectedNodeId}
+							/>
+						)}
+						<Controls
+							onFitView={
+								onlyRenderVisibleElements ? handleControlsFitView : undefined
+							}
+						/>
 						<Panel position="top-right">
 							<button
 								type="button"
@@ -286,11 +418,25 @@ export function GHFlowCanvas({ nodes, edges, focus }: GHFlowCanvasProps) {
 								Hidden wires
 							</button>
 						</Panel>
+						{isOverviewMode && (
+							<Panel position="bottom-right">
+								<span className="pointer-events-none rounded border border-[#8d8b86]/70 bg-[#e5e3de]/90 px-2 py-1 text-[11px] font-medium text-[#4a4a46] shadow-sm">
+									Canvas overview · zoom in for labels
+								</span>
+							</Panel>
+						)}
+						<LargeGraphViewportController
+							enabled={onlyRenderVisibleElements}
+							nodes={nodes}
+							overviewScene={overviewScene}
+							fitAllRef={fitAllRef}
+							screenToFlowRef={screenToFlowRef}
+						/>
 						<ZoomDetailSync
 							enabled={onlyRenderVisibleElements}
 							onChange={setIsLowDetail}
 						/>
-						<FocusOnNode focus={focus} />
+						<FocusOnNode focus={focus} overviewScene={overviewScene} />
 					</ReactFlow>
 				</LowDetailContext.Provider>
 			</ConnectedHandlesContext.Provider>

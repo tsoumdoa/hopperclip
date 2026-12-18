@@ -1,55 +1,26 @@
 import { GhXml } from "../../types/types";
-import { XMLParser, XMLValidator, type XMLMetaData } from "fast-xml-parser";
+import { parseFastGhXml, type SourceRange } from "parser/src/fast-gh-xml";
 import { parseGrasshopper, type ParsedXml } from "parser/src/parser";
 import type { ParsedGrasshopper } from "parser/src/types";
 
-type XmlNode = { [key: symbol]: XMLMetaData | undefined };
-
-type GhXmlChunk = XmlNode & {
+type GhXmlChunk = {
 	name?: string;
 	chunks?: { chunk?: GhXmlChunk[] };
 };
 
 type GhXmlArchive = {
-	chunks?: XmlNode & {
+	comments?: string | string[];
+	chunks?: {
 		count?: string;
 		chunk?: GhXmlChunk[];
 	};
 };
 
-const xmlParserOptions = {
-	ignoreAttributes: false,
-	ignoreDeclaration: false,
-	attributeNamePrefix: "",
-	parseTagValue: false,
-	parseAttributeValue: false,
-	commentPropName: "comments",
-	trimValues: true,
-	isArray: (name: string) => name === "item" || name === "chunk",
-} as const;
-
-const STANDARD_XML_PARSER = new XMLParser({
-	...xmlParserOptions,
-	captureMetaData: false,
-});
-
-const METADATA_XML_PARSER = new XMLParser({
-	...xmlParserOptions,
-	captureMetaData: true,
-});
-
-function parseGhXml(xml: string, captureMetaData = false) {
-	return (captureMetaData ? METADATA_XML_PARSER : STANDARD_XML_PARSER).parse(
-		xml
-	) as {
-		"?xml"?: unknown;
-		Archive?: GhXmlArchive;
-	};
-}
-
 function normalizeParsedGhXml(
 	xml: string,
-	parsed: { Archive?: GhXmlArchive }
+	parsed: { Archive?: GhXmlArchive },
+	outerRange?: SourceRange,
+	definitionRange?: SourceRange
 ): string {
 	const archive = parsed.Archive;
 	const chunks = archive?.chunks?.chunk;
@@ -58,14 +29,10 @@ function normalizeParsedGhXml(
 	if (chunks.some((chunk) => chunk.name === "Clipboard")) return xml;
 
 	const definition = chunks.find((chunk) => chunk.name === "Definition");
-	if (!definition) return xml;
+	if (!definition || !definitionRange || !outerRange) return xml;
 
 	// Use parser boundaries so comments, CDATA and sibling chunks cannot be
 	// mistaken for the definition. Slice the source to preserve its payload.
-	const definitionRange = sourceRange(definition);
-	const outerRange = sourceRange(archive.chunks);
-	if (!definitionRange || !outerRange) return xml;
-
 	const outerChunksOpenEnd = xml.indexOf(">", outerRange.start) + 1;
 	const outerClosingStart = xml.lastIndexOf("</chunks", outerRange.end);
 	const inner = xml.slice(outerChunksOpenEnd, outerClosingStart);
@@ -95,16 +62,14 @@ function normalizeParsedGhXml(
  * unchanged, while file-only siblings such as Thumbnail are omitted.
  */
 export function normalizeGhXmlForClipboard(xml: string): string {
-	if (XMLValidator.validate(xml) !== true) return xml;
-	return normalizeParsedGhXml(xml, parseGhXml(xml, true));
-}
-
-function sourceRange(node: XmlNode) {
-	const metadata = node[XMLParser.getMetaDataSymbol() as symbol];
-	if (metadata?.startIndex === undefined || metadata.endIndex === undefined)
-		return undefined;
-
-	return { start: metadata.startIndex, end: metadata.endIndex };
+	const fast = parseFastGhXml(xml);
+	if (!fast.ok) return xml;
+	return normalizeParsedGhXml(
+		xml,
+		fast.parsed,
+		fast.outerChunksRange,
+		fast.definitionChunkRange
+	);
 }
 
 function validateParsedGhXml(parsedFromXml: {
@@ -149,15 +114,15 @@ function validateParsedGhXml(parsedFromXml: {
 }
 
 export function validateGhXml(xml: string) {
-	const xmlValidation = XMLValidator.validate(xml);
-	if (xmlValidation !== true) {
+	const fast = parseFastGhXml(xml);
+	if (!fast.ok) {
 		return {
 			isValid: false,
-			errorMsg: `Malformed XML: ${xmlValidation.err.msg}`,
+			errorMsg: `Malformed XML: ${fast.error}`,
 		};
 	}
 
-	return validateParsedGhXml(parseGhXml(xml));
+	return validateParsedGhXml(fast.parsed);
 }
 
 export type ValidateAndParseGhXmlResult =
@@ -174,28 +139,31 @@ export type ValidateAndParseGhXmlResult =
 
 /**
  * Validates, optionally normalizes for clipboard export, and parses a
- * Grasshopper XML archive in a single XMLParser pass instead of reparsing
- * once per step.
+ * Grasshopper XML archive in a single pass instead of reparsing once per step.
  */
 export function validateAndParseGhXml(
 	xml: string,
 	options: { normalize?: boolean; includeVisuals?: boolean } = {}
 ): ValidateAndParseGhXmlResult {
-	const xmlValidation = XMLValidator.validate(xml);
-	if (xmlValidation !== true) {
+	const fast = parseFastGhXml(xml);
+	if (!fast.ok) {
 		return {
 			ok: false,
 			kind: "validation",
-			errorMsg: `Malformed XML: ${xmlValidation.err.msg}`,
+			errorMsg: `Malformed XML: ${fast.error}`,
 		};
 	}
 
-	const parsedFromXml = parseGhXml(xml, Boolean(options.normalize));
 	const normalizedXml = options.normalize
-		? normalizeParsedGhXml(xml, parsedFromXml)
+		? normalizeParsedGhXml(
+				xml,
+				fast.parsed,
+				fast.outerChunksRange,
+				fast.definitionChunkRange
+			)
 		: xml;
 
-	const validation = validateParsedGhXml(parsedFromXml);
+	const validation = validateParsedGhXml(fast.parsed);
 	if (!validation.isValid) {
 		return {
 			ok: false,
@@ -205,7 +173,7 @@ export function validateAndParseGhXml(
 	}
 
 	try {
-		const parsedData = parseGrasshopper(parsedFromXml as ParsedXml, {
+		const parsedData = parseGrasshopper(fast.parsed as ParsedXml, {
 			includeVisuals: options.includeVisuals ?? true,
 		});
 		return {

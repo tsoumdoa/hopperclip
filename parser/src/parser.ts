@@ -1,4 +1,5 @@
 import { XMLParser } from "fast-xml-parser";
+import { parseFastGhXml } from "./fast-gh-xml.js";
 import type {
 	ParsedGrasshopper,
 	Component,
@@ -966,6 +967,9 @@ export function buildGhJson(
 	xmlContent: string,
 	options?: ParseOptions
 ): ParsedGrasshopper {
-	const parsed = GH_XML_PARSER.parse(xmlContent) as ParsedXml;
+	const fast = parseFastGhXml(xmlContent);
+	const parsed = fast.ok
+		? fast.parsed
+		: (GH_XML_PARSER.parse(xmlContent) as ParsedXml);
 	return parseGrasshopper(parsed, options);
 }

@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { inflateRawSync } from "node:zlib";
 import { expect, test } from "vitest";
 import { buildGhJson } from "parser/src/parser";
-import { ghFileToGhXml } from "./gh-file";
+import { decodeAndParseGhFileBuffer, ghFileToGhXml } from "./gh-file";
 import {
 	normalizeGhXmlForClipboard,
 	validateAndParseGhXml,
@@ -174,4 +174,20 @@ test("validateAndParseGhXml normalizes, validates, and parses in a single pass",
 	expect(invalid.ok).toBe(false);
 	if (invalid.ok) return;
 	expect(invalid.kind).toBe("validation");
+});
+
+test("decodeAndParseGhFileBuffer decodes native binary .gh archives directly without XML re-parse", async () => {
+	const buffer = native.buffer.slice(
+		native.byteOffset,
+		native.byteOffset + native.byteLength
+	);
+	const direct = await decodeAndParseGhFileBuffer(buffer, "definition.gh");
+	expect(direct.ok).toBe(true);
+	if (!direct.ok) return;
+
+	const legacyXml = await ghFileToGhXml(new File([native], "definition.gh"));
+	expect(direct.xml).toBe(legacyXml);
+	expect(direct.parsedData).toEqual(
+		buildGhJson(legacyXml, { includeVisuals: true })
+	);
 });

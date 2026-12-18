@@ -1,4 +1,5 @@
 import { Inflate } from "pako";
+import type { ParsedXml } from "parser/src/parser";
 import { MAX_DECOMPRESSED_GH_XML_BYTES } from "@/types/types";
 
 export class GhSizeError extends Error {
@@ -693,6 +694,144 @@ export function inflateGrasshopperBinary(
 	return result;
 }
 
+function normalizeBinaryArchiveForClipboard(root: GhChunk): GhChunk {
+	if (root.chunks.some((chunk) => chunk.name === "Clipboard")) {
+		return root;
+	}
+	const definition = root.chunks.find((chunk) => chunk.name === "Definition");
+	if (!definition) return root;
+	return {
+		...root,
+		chunks: [{ ...definition, name: "Clipboard" }],
+	};
+}
+
+function ghItemToParsedXmlItem(item: GhItem): Record<string, unknown> {
+	const typeName = TYPE_NAMES[item.typeCode] ?? "gh_unknown";
+	const out: Record<string, unknown> = {
+		name: item.name,
+		type_name: typeName,
+		type_code: String(item.typeCode),
+	};
+	if (item.index >= 0) {
+		out.index = String(item.index);
+	}
+
+	const value = item.value;
+	if (typeof value === "string") {
+		const trimmed = value.replace(/\r\n?/g, "\n").trim();
+		if (trimmed.length > 0) out["#text"] = trimmed;
+	} else if (typeof value === "number") {
+		out["#text"] = formatNumber(value);
+	} else if (typeof value === "boolean") {
+		out["#text"] = value ? "true" : "false";
+	} else if (typeof value === "bigint") {
+		out["#text"] = value.toString();
+	} else if (value instanceof Uint8Array) {
+		out.stream = {
+			length: String(value.byteLength),
+			"#text": bytesToBase64(value),
+		};
+	} else {
+		switch (value.kind) {
+			case "doublearray":
+				out.stream = {
+					length: String(value.values.length),
+					"#text": bytesToBase64(doublesToBytes(value.values)),
+				};
+				break;
+			case "version":
+				out.Major = String(value.major);
+				out.Minor = String(value.minor);
+				out.Revision = String(value.revision);
+				break;
+			case "point":
+			case "pointf":
+				out.X = formatNumber(value.x);
+				out.Y = formatNumber(value.y);
+				break;
+			case "rectangle":
+			case "rectanglef":
+				out.X = formatNumber(value.x);
+				out.Y = formatNumber(value.y);
+				out.W = formatNumber(value.width);
+				out.H = formatNumber(value.height);
+				break;
+			case "color":
+				out.ARGB = `${value.alpha};${value.red};${value.green};${value.blue}`;
+				break;
+			default:
+				break;
+		}
+	}
+
+	return out;
+}
+
+const SKIPPED_BINARY_CHUNKS = new Set([
+	"PersistentData",
+	"PanelProperties",
+	"ConverterData",
+	"Gradient",
+	"Grip",
+]);
+
+function ghChunkToParsedXmlChunk(
+	chunk: GhChunk,
+	depth: number
+): Record<string, unknown> {
+	const out: Record<string, unknown> = { name: chunk.name };
+	if (chunk.index >= 0) {
+		out.index = String(chunk.index);
+	}
+	if (chunk.items.length > 0) {
+		out.items = {
+			count: String(chunk.items.length),
+			item: chunk.items.map(ghItemToParsedXmlItem),
+		};
+	}
+	if (chunk.chunks.length > 0) {
+		const children: Record<string, unknown>[] = [];
+		for (const child of chunk.chunks) {
+			if (depth >= 2 && SKIPPED_BINARY_CHUNKS.has(child.name)) continue;
+			children.push(ghChunkToParsedXmlChunk(child, depth + 1));
+		}
+		if (children.length > 0) {
+			out.chunks = {
+				count: String(children.length),
+				chunk: children,
+			};
+		}
+	}
+	return out;
+}
+
+function archiveToParsedXml(root: GhChunk): ParsedXml {
+	return {
+		Archive: {
+			name: root.name,
+			...(root.items.length > 0
+				? {
+						items: {
+							count: String(root.items.length),
+							item: root.items.map(ghItemToParsedXmlItem),
+						},
+					}
+				: {}),
+			...(root.chunks.length > 0
+				? {
+						chunks: {
+							count: String(root.chunks.length),
+							chunk: root.chunks.map((chunk) =>
+								ghChunkToParsedXmlChunk(chunk, 1)
+							),
+						},
+					}
+				: {}),
+		},
+	};
+}
+
 export function grasshopperBinaryToXml(
 	bytes: Uint8Array,
 	maxOutputBytes = MAX_DECOMPRESSED_GH_XML_BYTES
@@ -705,4 +844,27 @@ export function grasshopperBinaryToXml(
 	}
 
 	return archiveToXml(root, maxOutputBytes);
+}
+
+/**
+ * Decodes a native binary Grasshopper archive directly into both clipboard-ready
+ * XML and a `ParsedXml` tree in one pass, avoiding an XML serialize -> re-parse
+ * round-trip on large `.gh` files.
+ */
+export function grasshopperBinaryToArchive(
+	bytes: Uint8Array,
+	maxOutputBytes = MAX_DECOMPRESSED_GH_XML_BYTES
+): { xml: string; parsedXml: ParsedXml } {
+	const reader = new GhBinaryReader(bytes);
+	const root = reader.readChunk();
+
+	if (!reader.done) {
+		throw new Error("Unexpected trailing bytes in Grasshopper binary archive");
+	}
+
+	const normalizedRoot = normalizeBinaryArchiveForClipboard(root);
+	return {
+		xml: archiveToXml(normalizedRoot, maxOutputBytes),
+		parsedXml: archiveToParsedXml(normalizedRoot),
+	};
 }
