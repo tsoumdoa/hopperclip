@@ -1,7 +1,8 @@
+import { memo } from "react";
 import { BaseEdge, getBezierPath } from "@xyflow/react";
 import type { GHEdgeProps } from "../types/type";
 
-export function GHEdge({
+export const GHEdge = memo(function GHEdge({
 	sourceX,
 	sourceY,
 	targetX,
@@ -12,6 +13,14 @@ export function GHEdge({
 	style,
 	data,
 }: GHEdgeProps) {
+	const wireStyle = data?.wireStyle ?? "normal";
+	const isHidden = wireStyle === "hidden";
+	const isVisible = !isHidden || data?.isRevealed;
+
+	if (!isVisible && !selected) {
+		return null;
+	}
+
 	const [edgePath] = getBezierPath({
 		sourceX,
 		sourceY,
@@ -21,29 +30,21 @@ export function GHEdge({
 		targetPosition,
 		curvature: 0.35,
 	});
-	const wireStyle = data?.wireStyle ?? "normal";
-	const isHidden = wireStyle === "hidden";
-	const isVisible = !isHidden || data?.isRevealed;
 
 	return (
 		<BaseEdge
 			path={edgePath}
+			interactionWidth={0}
 			style={{
 				stroke: "#555552",
 				strokeWidth: 1.5,
-				opacity: isVisible
-					? wireStyle === "faint"
-						? 0.28
-						: isHidden
-							? 0.32
-							: 1
-					: 0,
+				opacity: wireStyle === "faint" ? 0.28 : isHidden ? 0.32 : 1,
 				strokeDasharray: isHidden ? "4 4" : undefined,
-				pointerEvents: isVisible ? "auto" : "none",
-				transition: "opacity 160ms ease",
+				pointerEvents: "none",
+				...(isHidden ? { transition: "opacity 160ms ease" } : undefined),
 				...style,
 				...(selected && { stroke: "#00a0ff", strokeWidth: 2, opacity: 1 }),
 			}}
 		/>
 	);
-}
+});

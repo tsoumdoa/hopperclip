@@ -1,6 +1,12 @@
+import { memo, useContext } from "react";
 import type { GHNodeProps, Port } from "../types/type";
 import { HANDLE_SIZE } from "./constants";
 import { GHHandle } from "./Handle";
+import {
+	ConnectedHandlesContext,
+	isHandleConnected,
+	useIsLowDetail,
+} from "./flow-perf-context";
 import { runtimePalette } from "../lib/runtime-palette";
 import { getPortContentWidth, PortLabel } from "./PortOptions";
 const SIDE_PADDING_X = 8;
@@ -35,7 +41,12 @@ function getPortTop(port: Port, index: number, count: number) {
 	return `${((index + 1) / (count + 1)) * 100}%`;
 }
 
-export function GHComponentNode({ data, selected }: GHNodeProps) {
+export const GHComponentNode = memo(function GHComponentNode({
+	data,
+	selected,
+}: GHNodeProps) {
+	const isLowDetail = useIsLowDetail();
+	const connectedHandles = useContext(ConnectedHandlesContext);
 	const inputs = data.inputs ?? [];
 	const outputs = data.outputs ?? [];
 
@@ -43,6 +54,7 @@ export function GHComponentNode({ data, selected }: GHNodeProps) {
 	const outputWidth = getComputedSideWidth(outputs, data.outputWidth);
 	const usesGrasshopperBounds =
 		data.inputWidth !== undefined && data.outputWidth !== undefined;
+	const simplifyPorts = isLowDetail && usesGrasshopperBounds;
 	const palette = runtimePalette(
 		data.runtimeState ?? "normal",
 		data.accentColor
@@ -59,12 +71,13 @@ export function GHComponentNode({ data, selected }: GHNodeProps) {
 					className={`flex shrink-0 flex-col justify-around border-r border-[#444] ${usesGrasshopperBounds ? "p-0" : "px-2 py-2"}`}
 					style={{ width: inputWidth, backgroundColor: palette.side }}
 				>
-					{inputs.map((input) => (
-						<div
-							key={input.id}
-							className="relative mx-1 flex h-5 min-w-0 items-center justify-end"
-						/>
-					))}
+					{!usesGrasshopperBounds &&
+						inputs.map((input) => (
+							<div
+								key={input.id}
+								className="relative mx-1 flex h-5 min-w-0 items-center justify-end"
+							/>
+						))}
 				</div>
 
 				<div
@@ -86,92 +99,113 @@ export function GHComponentNode({ data, selected }: GHNodeProps) {
 					className={`flex shrink-0 flex-col justify-around border-l border-[#444] ${usesGrasshopperBounds ? "p-0" : "px-2 py-2"}`}
 					style={{ width: outputWidth, backgroundColor: palette.side }}
 				>
-					{outputs.map((output) => (
-						<div
-							key={output.id}
-							className="relative mx-2 flex h-5 min-w-0 items-center justify-start"
-						/>
-					))}
+					{!usesGrasshopperBounds &&
+						outputs.map((output) => (
+							<div
+								key={output.id}
+								className="relative mx-2 flex h-5 min-w-0 items-center justify-start"
+							/>
+						))}
 				</div>
 			</div>
 
-			{inputs.map((input, index) => (
-				<div
-					key={input.id}
-					className="pointer-events-none absolute left-0 flex items-center"
-					style={{
-						top: getPortTop(input, index, inputs.length),
-						width: inputWidth,
-						transform: "translateY(-50%)",
-					}}
-				>
-					<GHHandle
-						variant="detailed"
-						position="left"
-						type="target"
-						id={input.id}
-						detached={usesGrasshopperBounds}
-					/>
-
+			{inputs.map((input, index) => {
+				if (
+					simplifyPorts &&
+					!isHandleConnected(connectedHandles, "target", input.id)
+				) {
+					return null;
+				}
+				return (
 					<div
-						className={`${usesGrasshopperBounds ? "shrink-0 overflow-hidden" : "ml-1 min-w-0 flex-1 pr-2"} text-[10px]`}
-						style={
-							usesGrasshopperBounds
-								? {
-										marginLeft: input.labelOffset ?? 0,
-										width: input.labelWidth ?? inputWidth,
-									}
-								: undefined
-						}
+						key={input.id}
+						className="pointer-events-none absolute left-0 flex items-center"
+						style={{
+							top: getPortTop(input, index, inputs.length),
+							width: inputWidth,
+							transform: "translateY(-50%)",
+						}}
 					>
-						<PortLabel
-							port={input}
-							align={usesGrasshopperBounds ? "center" : "right"}
-							style={{ color: palette.text }}
-							runtimeState={data.runtimeState ?? "normal"}
+						<GHHandle
+							variant="detailed"
+							position="left"
+							type="target"
+							id={input.id}
+							detached={usesGrasshopperBounds}
+						/>
+
+						{!simplifyPorts && (
+							<div
+								className={`${usesGrasshopperBounds ? "shrink-0 overflow-hidden" : "ml-1 min-w-0 flex-1 pr-2"} text-[10px]`}
+								style={
+									usesGrasshopperBounds
+										? {
+												marginLeft: input.labelOffset ?? 0,
+												width: input.labelWidth ?? inputWidth,
+											}
+										: undefined
+								}
+							>
+								<PortLabel
+									port={input}
+									align={usesGrasshopperBounds ? "center" : "right"}
+									style={{ color: palette.text }}
+									runtimeState={data.runtimeState ?? "normal"}
+								/>
+							</div>
+						)}
+					</div>
+				);
+			})}
+
+			{outputs.map((output, index) => {
+				if (
+					simplifyPorts &&
+					!isHandleConnected(connectedHandles, "source", output.id)
+				) {
+					return null;
+				}
+				return (
+					<div
+						key={output.id}
+						className={`pointer-events-none absolute right-0 flex items-center text-center ${usesGrasshopperBounds ? "justify-start" : "justify-end"}`}
+						style={{
+							top: getPortTop(output, index, outputs.length),
+							width: outputWidth,
+							transform: "translateY(-50%)",
+						}}
+					>
+						{!simplifyPorts && (
+							<div
+								className={`${usesGrasshopperBounds ? "shrink-0 overflow-hidden" : "mr-1 min-w-0"} text-[10px]`}
+								style={
+									usesGrasshopperBounds
+										? {
+												marginLeft: output.labelOffset ?? 0,
+												width: output.labelWidth ?? outputWidth,
+											}
+										: undefined
+								}
+							>
+								<PortLabel
+									port={output}
+									align={usesGrasshopperBounds ? "center" : "right"}
+									style={{ color: palette.text }}
+									runtimeState={data.runtimeState ?? "normal"}
+								/>
+							</div>
+						)}
+
+						<GHHandle
+							variant="detailed"
+							position="right"
+							type="source"
+							id={output.id}
+							detached={usesGrasshopperBounds}
 						/>
 					</div>
-				</div>
-			))}
-
-			{outputs.map((output, index) => (
-				<div
-					key={output.id}
-					className={`pointer-events-none absolute right-0 flex items-center text-center ${usesGrasshopperBounds ? "justify-start" : "justify-end"}`}
-					style={{
-						top: getPortTop(output, index, outputs.length),
-						width: outputWidth,
-						transform: "translateY(-50%)",
-					}}
-				>
-					<div
-						className={`${usesGrasshopperBounds ? "shrink-0 overflow-hidden" : "mr-1 min-w-0"} text-[10px]`}
-						style={
-							usesGrasshopperBounds
-								? {
-										marginLeft: output.labelOffset ?? 0,
-										width: output.labelWidth ?? outputWidth,
-									}
-								: undefined
-						}
-					>
-						<PortLabel
-							port={output}
-							align={usesGrasshopperBounds ? "center" : "right"}
-							style={{ color: palette.text }}
-							runtimeState={data.runtimeState ?? "normal"}
-						/>
-					</div>
-
-					<GHHandle
-						variant="detailed"
-						position="right"
-						type="source"
-						id={output.id}
-						detached={usesGrasshopperBounds}
-					/>
-				</div>
-			))}
+				);
+			})}
 		</div>
 	);
-}
+});

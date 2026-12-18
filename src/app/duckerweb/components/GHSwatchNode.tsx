@@ -1,8 +1,11 @@
+import { memo } from "react";
 import type { GHSwatchNodeProps } from "../types/type";
 import { grasshopperArgbToCss } from "../lib/grasshopper-color";
 import { GHHandle } from "./Handle";
 
-export function GHSwatchNode({ data }: GHSwatchNodeProps) {
+export const GHSwatchNode = memo(function GHSwatchNode({
+	data,
+}: GHSwatchNodeProps) {
 	const bg = grasshopperArgbToCss(data.color, "#ddd");
 	const bounded = data.usesGrasshopperBounds === true;
 	return (
@@ -36,4 +39,4 @@ export function GHSwatchNode({ data }: GHSwatchNodeProps) {
 			/>
 		</div>
 	);
-}
+});

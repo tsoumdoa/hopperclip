@@ -1,7 +1,11 @@
+import { memo } from "react";
 import type { GHToggleNodeProps } from "../types/type";
 import { GHHandle } from "./Handle";
 
-export function GHToggleNode({ data, selected }: GHToggleNodeProps) {
+export const GHToggleNode = memo(function GHToggleNode({
+	data,
+	selected,
+}: GHToggleNodeProps) {
 	const bounded = data.usesGrasshopperBounds === true;
 	return (
 		<div
@@ -26,4 +30,4 @@ export function GHToggleNode({ data, selected }: GHToggleNodeProps) {
 			/>
 		</div>
 	);
-}
+});

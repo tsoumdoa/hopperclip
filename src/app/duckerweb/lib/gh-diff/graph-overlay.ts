@@ -1,6 +1,6 @@
 import type { Edge } from "@xyflow/react";
 import type { Component, Wire } from "parser/src/types";
-import { generateFlowData } from "../../gh-flow-generator";
+import { generateNodes } from "../node-generator";
 import type { GHComponentDiff, GHDiffStatus, GHNode } from "../../types/type";
 import {
 	endpointPortKey,
@@ -19,7 +19,7 @@ const DIFF_COLORS: Record<GHDiffStatus, string> = {
 };
 
 function indexNodes(definition: DefinitionIndex): NodeIndex {
-	const { nodes } = generateFlowData(definition.definition);
+	const nodes = generateNodes(definition.definition.components);
 	return new Map(
 		nodes.map((node) => [definition.identityById.get(node.id) ?? node.id, node])
 	);
@@ -36,26 +36,41 @@ function withDiffPresentation(
 ): GHNode {
 	const inputs = Object.values(component.inputs);
 	const outputs = Object.values(component.outputs);
+	const handleIdRemap = new Map<string, string>();
+	const nextInputs = node.data.inputs.map((port, index) => {
+		const nextId = inputs[index]?.instanceGuid ?? `${key}:input:${index}`;
+		handleIdRemap.set(`target:${port.id}`, nextId);
+		return { ...port, id: nextId };
+	});
+	const nextOutputs = node.data.outputs.map((port, index) => {
+		const nextId = outputs[index]?.instanceGuid ?? `${key}:output:${index}`;
+		handleIdRemap.set(`source:${port.id}`, nextId);
+		return { ...port, id: nextId };
+	});
+	const sourceHandles = node.handles;
+	const nextHandles = sourceHandles?.map((handle) => {
+		const remapped = handle.id
+			? handleIdRemap.get(`${handle.type}:${handle.id}`)
+			: undefined;
+		return remapped ? { ...handle, id: remapped } : handle;
+	});
 
 	return {
 		...node,
 		id: key,
 		position,
 		style: geometry?.style ?? node.style,
+		initialWidth: geometry?.initialWidth ?? node.initialWidth,
+		initialHeight: geometry?.initialHeight ?? node.initialHeight,
+		...(nextHandles ? { handles: nextHandles } : {}),
 		className:
 			`${node.className ?? ""} gh-diff-node gh-diff-node--${status}${layoutMoved && status === "unchanged" ? " gh-diff-node--layout" : ""}`.trim(),
 		data: {
 			...node.data,
 			containerBounds:
 				geometry?.data.containerBounds ?? node.data.containerBounds,
-			inputs: node.data.inputs.map((port, index) => ({
-				...port,
-				id: inputs[index]?.instanceGuid ?? `${key}:input:${index}`,
-			})),
-			outputs: node.data.outputs.map((port, index) => ({
-				...port,
-				id: outputs[index]?.instanceGuid ?? `${key}:output:${index}`,
-			})),
+			inputs: nextInputs,
+			outputs: nextOutputs,
 		},
 	};
 }

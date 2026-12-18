@@ -3,6 +3,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { decompress } from "../utils/gzip";
 import {
 	executeGhFlowWorkerTask,
+	executeGhFlowWorkerTaskAsync,
 	type GhFlowWorkerRequest,
 	type GhFlowWorkerResponse,
 } from "./gh-flow-worker-tasks";
@@ -452,5 +453,63 @@ describe("GhFlowWorkerLane", () => {
 		lane.dispose();
 		await expect(pending).rejects.toSatisfy(isWorkerAbortError);
 		expect(workers[1].terminated).toBe(true);
+	});
+
+	test("handles DuckerWeb XML, file, and diff tasks in the worker pipeline", async () => {
+		const imported = executeGhFlowWorkerTask({
+			type: "duckerwebImportXml",
+			xml: sampleXml,
+			source: "clipboard",
+			includeFlow: true,
+		});
+		expect(imported.ok).toBe(true);
+		if (!imported.ok) return;
+		expect(imported.nodes.length).toBeGreaterThan(0);
+
+		const comparisonOnly = executeGhFlowWorkerTask({
+			type: "duckerwebImportXml",
+			xml: sampleXml,
+			source: "clipboard",
+			includeFlow: false,
+		});
+		expect(comparisonOnly.ok).toBe(true);
+		if (!comparisonOnly.ok) return;
+		expect(comparisonOnly.nodes).toEqual([]);
+		expect(comparisonOnly.edges).toEqual([]);
+
+		const diff = executeGhFlowWorkerTask({
+			type: "duckerwebDiff",
+			before: imported.parsedData,
+			after: comparisonOnly.parsedData,
+			mode: "instance",
+		});
+		expect(diff.result).not.toBeNull();
+		expect(diff.result?.counts.modified).toBe(0);
+
+		const nativeBytes = readFileSync(
+			new URL("../utils/__fixtures__/native.gh", import.meta.url)
+		);
+		const buffer = nativeBytes.buffer.slice(
+			nativeBytes.byteOffset,
+			nativeBytes.byteOffset + nativeBytes.byteLength
+		);
+		const fileImported = await executeGhFlowWorkerTaskAsync({
+			type: "duckerwebImportFile",
+			buffer,
+			fileName: "native.gh",
+			includeFlow: true,
+		});
+		expect(fileImported.ok).toBe(true);
+		if (!fileImported.ok) return;
+		expect(fileImported.xml).toContain('<chunk name="Clipboard">');
+		expect(fileImported.nodes.length).toBeGreaterThan(0);
+
+		const invalidFile = await executeGhFlowWorkerTaskAsync({
+			type: "duckerwebImportFile",
+			buffer: new ArrayBuffer(4),
+			fileName: "notes.txt",
+			includeFlow: true,
+		});
+		expect(invalidFile.ok).toBe(false);
 	});
 });

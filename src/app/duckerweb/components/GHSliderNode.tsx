@@ -1,7 +1,10 @@
+import { memo } from "react";
 import type { GHSliderNodeProps } from "../types/type";
 import { GHHandle } from "./Handle";
 
-export function GHSliderNode({ data }: GHSliderNodeProps) {
+export const GHSliderNode = memo(function GHSliderNode({
+	data,
+}: GHSliderNodeProps) {
 	const percent = data.percent ?? 50;
 	const bounded = data.usesGrasshopperBounds === true;
 
@@ -35,4 +38,4 @@ export function GHSliderNode({ data }: GHSliderNodeProps) {
 			/>
 		</div>
 	);
-}
+});

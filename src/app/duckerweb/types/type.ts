@@ -101,9 +101,11 @@ export type DuckerwebState = {
 	nodes: GHNode[];
 	edges: Edge[];
 	error: string;
+	isImporting: boolean;
 	comparisonData: ParsedGrasshopper | null;
 	diffResult: GHDiffResult | null;
 	diffError: string;
+	isDiffing: boolean;
 	fileName: string;
 	comparisonFileName: string;
 	comparisonRejected: boolean;
@@ -145,6 +147,7 @@ export type XmlPasteAreaProps = {
 	isValidXml: boolean;
 	xmlError: string;
 	fileName?: string;
+	isLoading?: boolean;
 	onPaste: () => void;
 	onFileSelected: (file: File) => void;
 	onClear: () => void;

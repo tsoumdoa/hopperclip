@@ -112,10 +112,18 @@ const TYPE_NAMES: Record<number, string> = {
 	80: "gh_version",
 };
 
+const BYTE_TO_HEX = Array.from({ length: 256 }, (_, i) =>
+	i.toString(16).padStart(2, "0")
+);
+
 class GhBinaryReader {
 	private offset = 0;
+	private readonly view: DataView;
+	private readonly utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 
-	constructor(private readonly bytes: Uint8Array) {}
+	constructor(private readonly bytes: Uint8Array) {
+		this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	}
 
 	get done() {
 		return this.offset === this.bytes.byteLength;
@@ -327,24 +335,16 @@ class GhBinaryReader {
 
 	private readInt32() {
 		this.ensure(4);
-		const view = new DataView(
-			this.bytes.buffer,
-			this.bytes.byteOffset + this.offset,
-			4
-		);
+		const value = this.view.getInt32(this.offset, true);
 		this.offset += 4;
-		return view.getInt32(0, true);
+		return value;
 	}
 
 	private readUInt32() {
 		this.ensure(4);
-		const view = new DataView(
-			this.bytes.buffer,
-			this.bytes.byteOffset + this.offset,
-			4
-		);
+		const value = this.view.getUint32(this.offset, true);
 		this.offset += 4;
-		return view.getUint32(0, true);
+		return value;
 	}
 
 	private readInt64() {
@@ -355,24 +355,16 @@ class GhBinaryReader {
 
 	private readFloat32() {
 		this.ensure(4);
-		const view = new DataView(
-			this.bytes.buffer,
-			this.bytes.byteOffset + this.offset,
-			4
-		);
+		const value = this.view.getFloat32(this.offset, true);
 		this.offset += 4;
-		return view.getFloat32(0, true);
+		return value;
 	}
 
 	private readFloat64() {
 		this.ensure(8);
-		const view = new DataView(
-			this.bytes.buffer,
-			this.bytes.byteOffset + this.offset,
-			8
-		);
+		const value = this.view.getFloat64(this.offset, true);
 		this.offset += 8;
-		return view.getFloat64(0, true);
+		return value;
 	}
 
 	private readDecimal() {
@@ -391,19 +383,27 @@ class GhBinaryReader {
 
 	private readGuid() {
 		this.ensure(16);
-		const start = this.bytes.byteOffset + this.offset;
-		const view = new DataView(this.bytes.buffer, start, 16);
-		const tail = Array.from(this.bytes.slice(this.offset + 8, this.offset + 16))
-			.map((byte) => byte.toString(16).padStart(2, "0"))
-			.join("");
+		const o = this.offset;
+		const b = this.bytes;
+		const p1 = this.view.getUint32(o, true).toString(16).padStart(8, "0");
+		const p2 = this.view
+			.getUint16(o + 4, true)
+			.toString(16)
+			.padStart(4, "0");
+		const p3 = this.view
+			.getUint16(o + 6, true)
+			.toString(16)
+			.padStart(4, "0");
+		const p4 = BYTE_TO_HEX[b[o + 8]] + BYTE_TO_HEX[b[o + 9]];
+		const p5 =
+			BYTE_TO_HEX[b[o + 10]] +
+			BYTE_TO_HEX[b[o + 11]] +
+			BYTE_TO_HEX[b[o + 12]] +
+			BYTE_TO_HEX[b[o + 13]] +
+			BYTE_TO_HEX[b[o + 14]] +
+			BYTE_TO_HEX[b[o + 15]];
 		this.offset += 16;
-		return [
-			view.getUint32(0, true).toString(16).padStart(8, "0"),
-			view.getUint16(4, true).toString(16).padStart(4, "0"),
-			view.getUint16(6, true).toString(16).padStart(4, "0"),
-			tail.slice(0, 4),
-			tail.slice(4),
-		].join("-");
+		return `${p1}-${p2}-${p3}-${p4}-${p5}`;
 	}
 
 	private readByteArray() {
@@ -439,8 +439,8 @@ class GhBinaryReader {
 			throw new Error("Invalid Grasshopper binary string length");
 		}
 		this.ensure(length);
-		const value = new TextDecoder("utf-8", { fatal: true }).decode(
-			this.bytes.slice(this.offset, this.offset + length)
+		const value = this.utf8Decoder.decode(
+			this.bytes.subarray(this.offset, this.offset + length)
 		);
 		this.offset += length;
 		return value;

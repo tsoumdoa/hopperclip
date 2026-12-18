@@ -112,6 +112,36 @@ async function decodeGhFile(buffer: ArrayBuffer, filename: string) {
 }
 
 /**
+ * Decode a `.gh` or `.ghx` ArrayBuffer into its raw GhXml string without
+ * running clipboard normalization. Callers that are about to validate and parse
+ * the XML can pair this with `validateAndParseGhXml(rawXml, { normalize: true })`
+ * to avoid parsing large XML payloads multiple times.
+ */
+export async function decodeGhFileBufferToRawXml(
+	buffer: ArrayBuffer,
+	fileName: string
+): Promise<string> {
+	const kind = detectGhFileKind({
+		name: fileName,
+		arrayBuffer: async () => buffer,
+	});
+	if (kind === "unknown") {
+		throw new GhFileError(
+			`Unsupported file "${fileName}". Expected a .gh or .ghx Grasshopper file.`,
+			kind
+		);
+	}
+
+	assertValidFileBuffer(buffer, fileName);
+
+	if (kind === "ghx") {
+		return decodeUtf8(new Uint8Array(buffer), fileName, kind);
+	}
+
+	return decodeGhFile(buffer, fileName);
+}
+
+/**
  * Convert a `.gh` or `.ghx` Grasshopper file to its GhXml string form.
  *
  * Native `.gh` files are raw-DEFLATE compressed GH_IO binary archives. Some
@@ -140,12 +170,7 @@ export async function ghFileToGhXml(
 	}
 
 	const buffer = await file.arrayBuffer();
-	assertValidFileBuffer(buffer, file.name);
-
-	const view = new Uint8Array(buffer);
-	if (kind === "ghx") {
-		return normalizeGhXmlForClipboard(decodeUtf8(view, file.name, kind));
-	}
-
-	return normalizeGhXmlForClipboard(await decodeGhFile(buffer, file.name));
+	return normalizeGhXmlForClipboard(
+		await decodeGhFileBufferToRawXml(buffer, file.name)
+	);
 }

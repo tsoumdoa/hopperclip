@@ -21,14 +21,22 @@ export function handleGroup(
 		containerBounds: bounds.width > 0 && bounds.height > 0 ? bounds : undefined,
 	};
 
+	const hasBounds = bounds.width > 0 && bounds.height > 0;
+
 	return {
 		id: component.id,
 		type: "group",
 		position: { x: bounds.x, y: bounds.y },
-		style:
-			bounds.width > 0 && bounds.height > 0
-				? { width: bounds.width, height: bounds.height }
-				: undefined,
+		style: hasBounds
+			? { width: bounds.width, height: bounds.height }
+			: undefined,
+		...(hasBounds
+			? {
+					initialWidth: bounds.width,
+					initialHeight: bounds.height,
+					handles: [],
+				}
+			: {}),
 		data: nodeData,
 		className: [
 			component.state?.hidden && "gh-runtime-node--hidden",

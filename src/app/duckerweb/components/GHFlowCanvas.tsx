@@ -1,4 +1,5 @@
 import {
+	startTransition,
 	useCallback,
 	useEffect,
 	useMemo,
@@ -12,6 +13,7 @@ import {
 	Controls,
 	Panel,
 	useReactFlow,
+	useViewportStore,
 	type Edge,
 	type NodeTypes,
 	type EdgeTypes,
@@ -33,10 +35,16 @@ import { GHScribbleNode } from "./GHScribbleNode";
 import { GHEdge } from "./GHEdge";
 import { GHCanvasOrigin } from "./GHCanvasOrigin";
 import { withPluginHint } from "./GHPluginNode";
+import {
+	buildConnectedHandleSet,
+	ConnectedHandlesContext,
+	LowDetailContext,
+} from "./flow-perf-context";
 import type { GHFlowCanvasProps, GHNode } from "../types/type";
 
 export const LARGE_GRAPH_NODE_THRESHOLD = 150;
 export const LARGE_GRAPH_EDGE_THRESHOLD = 250;
+export const LOW_DETAIL_ZOOM_THRESHOLD = 0.38;
 
 export function shouldOnlyRenderVisibleElements(
 	nodeCount: number,
@@ -46,6 +54,13 @@ export function shouldOnlyRenderVisibleElements(
 		nodeCount >= LARGE_GRAPH_NODE_THRESHOLD ||
 		edgeCount >= LARGE_GRAPH_EDGE_THRESHOLD
 	);
+}
+
+export function shouldUseLowDetailZoom(
+	zoom: number,
+	isLargeGraph: boolean
+): boolean {
+	return isLargeGraph && zoom < LOW_DETAIL_ZOOM_THRESHOLD;
 }
 
 export function resolveVisibleEdges(
@@ -139,13 +154,49 @@ function FocusOnNode({ focus }: { focus: GHFlowCanvasProps["focus"] }) {
 	return null;
 }
 
+function ZoomDetailSync({
+	enabled,
+	onChange,
+}: {
+	enabled: boolean;
+	onChange: (lowDetail: boolean) => void;
+}) {
+	const isLowDetail = useViewportStore((state) => {
+		if (!enabled) return false;
+		// Keep large graphs in low-detail until the viewport has measured and
+		// initial fitView has settled, avoiding a transient full-detail mount.
+		if (state.width <= 0 || state.height <= 0) return true;
+		return shouldUseLowDetailZoom(state.transform[2], enabled);
+	});
+
+	useEffect(() => {
+		startTransition(() => {
+			onChange(isLowDetail);
+		});
+	}, [isLowDetail, onChange]);
+
+	return null;
+}
+
 export function GHFlowCanvas({ nodes, edges, focus }: GHFlowCanvasProps) {
 	const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
 	const [revealHiddenWires, setRevealHiddenWires] = useState(false);
 
+	const onlyRenderVisibleElements = shouldOnlyRenderVisibleElements(
+		nodes.length,
+		edges.length
+	);
+	const [isLowDetail, setIsLowDetail] = useState(onlyRenderVisibleElements);
+
 	useEffect(() => {
 		setSelectedNodeId(null);
 	}, [nodes]);
+
+	useEffect(() => {
+		if (!onlyRenderVisibleElements) {
+			setIsLowDetail(false);
+		}
+	}, [onlyRenderVisibleElements]);
 
 	const hasHiddenWires = useMemo(
 		() => edges.some((edge) => edge.data?.wireStyle === "hidden"),
@@ -158,61 +209,91 @@ export function GHFlowCanvas({ nodes, edges, focus }: GHFlowCanvasProps) {
 				: edges,
 		[edges, hasHiddenWires, revealHiddenWires, selectedNodeId]
 	);
-	const onlyRenderVisibleElements = shouldOnlyRenderVisibleElements(
-		nodes.length,
-		edges.length
+	const connectedHandles = useMemo(
+		() => buildConnectedHandleSet(edges),
+		[edges]
 	);
 
-	const handleNodeClick = useCallback((_: ReactMouseEvent, node: GHNode) => {
-		setSelectedNodeId(node.id);
-	}, []);
+	const handleNodeClick = useCallback(
+		(_: ReactMouseEvent, node: GHNode) => {
+			if (!hasHiddenWires) return;
+			setSelectedNodeId((current) => (current === node.id ? current : node.id));
+		},
+		[hasHiddenWires]
+	);
 	const handlePaneClick = useCallback(() => {
+		if (!hasHiddenWires) return;
 		setSelectedNodeId(null);
+	}, [hasHiddenWires]);
+	const handleToggleHiddenWires = useCallback(() => {
+		setRevealHiddenWires((current) => !current);
 	}, []);
 
+	const containerClass = [
+		"gh-canvas-container",
+		onlyRenderVisibleElements && "gh-canvas--large",
+		isLowDetail && "gh-canvas--low-detail",
+	]
+		.filter(Boolean)
+		.join(" ");
+
 	return (
-		<div className="gh-canvas-container" data-posthog-block>
-			<ReactFlow
-				nodes={nodes}
-				edges={visibleEdges}
-				nodeTypes={nodeTypes}
-				edgeTypes={edgeTypes}
-				defaultEdgeOptions={DEFAULT_EDGE_OPTIONS}
-				fitView
-				fitViewOptions={FIT_VIEW_OPTIONS}
-				minZoom={0.1}
-				maxZoom={4}
-				proOptions={PRO_OPTIONS}
-				forceColorMode="dark"
-				onlyRenderVisibleElements={onlyRenderVisibleElements}
-				onNodeClick={handleNodeClick}
-				onPaneClick={handlePaneClick}
-			>
-				<Background
-					variant={BackgroundVariant.Lines}
-					gap={50}
-					size={1}
-					bgColor="#cbc9c8"
-					color="#bbb8af"
-				/>
-				<GHCanvasOrigin />
-				<Controls />
-				<Panel position="top-right">
-					<button
-						type="button"
-						aria-pressed={revealHiddenWires}
-						title={
-							revealHiddenWires ? "Hide hidden wires" : "Reveal hidden wires"
-						}
-						onClick={() => setRevealHiddenWires((current) => !current)}
-						className="flex items-center gap-1.5 rounded border border-[#8d8b86] bg-[#e5e3de]/95 px-2.5 py-1.5 text-xs font-medium text-[#3f3f3c] shadow-sm transition-colors hover:bg-white"
+		<div className={containerClass} data-posthog-block>
+			<ConnectedHandlesContext.Provider value={connectedHandles}>
+				<LowDetailContext.Provider value={isLowDetail}>
+					<ReactFlow
+						nodes={nodes}
+						edges={visibleEdges}
+						nodeTypes={nodeTypes}
+						edgeTypes={edgeTypes}
+						defaultEdgeOptions={DEFAULT_EDGE_OPTIONS}
+						fitView
+						fitViewOptions={FIT_VIEW_OPTIONS}
+						minZoom={0.1}
+						maxZoom={4}
+						proOptions={PRO_OPTIONS}
+						forceColorMode="dark"
+						nodesDraggable={false}
+						nodesConnectable={false}
+						edgesReconnectable={false}
+						connectOnClick={false}
+						onlyRenderVisibleElements={onlyRenderVisibleElements}
+						onNodeClick={handleNodeClick}
+						onPaneClick={handlePaneClick}
 					>
-						{revealHiddenWires ? <EyeOff size={14} /> : <Eye size={14} />}
-						Hidden wires
-					</button>
-				</Panel>
-				<FocusOnNode focus={focus} />
-			</ReactFlow>
+						<Background
+							variant={BackgroundVariant.Lines}
+							gap={50}
+							size={1}
+							bgColor="#cbc9c8"
+							color="#bbb8af"
+						/>
+						<GHCanvasOrigin />
+						<Controls />
+						<Panel position="top-right">
+							<button
+								type="button"
+								aria-pressed={revealHiddenWires}
+								title={
+									revealHiddenWires
+										? "Hide hidden wires"
+										: "Reveal hidden wires"
+								}
+								onClick={handleToggleHiddenWires}
+								className="flex items-center gap-1.5 rounded border border-[#8d8b86] bg-[#e5e3de]/95 px-2.5 py-1.5 text-xs font-medium text-[#3f3f3c] shadow-sm transition-colors hover:bg-white"
+							>
+								{revealHiddenWires ? <EyeOff size={14} /> : <Eye size={14} />}
+								Hidden wires
+							</button>
+						</Panel>
+						<ZoomDetailSync
+							enabled={onlyRenderVisibleElements}
+							onChange={setIsLowDetail}
+						/>
+						<FocusOnNode focus={focus} />
+					</ReactFlow>
+				</LowDetailContext.Provider>
+			</ConnectedHandlesContext.Provider>
 		</div>
 	);
 }

@@ -1,8 +1,52 @@
+import type { NodeHandle } from "@xyflow/react";
+import { Position } from "@xyflow/react";
 import type { Component } from "parser/src/types";
-import type { GHNode, GHNodeData, GHNodeType } from "../types/type";
+import type { GHNode, GHNodeData, GHNodeType, Port } from "../types/type";
 import type { NodePosition } from "./node-positions";
 import { getAccentColor } from "./node-classifier";
 import { extractValue } from "./value-extractor";
+
+const DEFAULT_HANDLE_SIZE = 7;
+
+function buildNodeHandles(
+	inputs: Port[],
+	outputs: Port[],
+	width: number,
+	height: number
+): NodeHandle[] {
+	const handles: NodeHandle[] = [];
+	const inputCount = inputs.length;
+	for (let i = 0; i < inputCount; i += 1) {
+		const port = inputs[i];
+		const relY = port.position ?? (i + 1) / (inputCount + 1);
+		handles.push({
+			id: port.id,
+			type: "target",
+			position: Position.Left,
+			x: 0,
+			y: Math.round(relY * height),
+			width: DEFAULT_HANDLE_SIZE,
+			height: DEFAULT_HANDLE_SIZE,
+		});
+	}
+
+	const outputCount = outputs.length;
+	for (let i = 0; i < outputCount; i += 1) {
+		const port = outputs[i];
+		const relY = port.position ?? (i + 1) / (outputCount + 1);
+		handles.push({
+			id: port.id,
+			type: "source",
+			position: Position.Right,
+			x: width,
+			y: Math.round(relY * height),
+			width: DEFAULT_HANDLE_SIZE,
+			height: DEFAULT_HANDLE_SIZE,
+		});
+	}
+
+	return handles;
+}
 
 function getRelativePortPosition(
 	component: Component,
@@ -150,11 +194,25 @@ export function handleComponent(
 		nodeData.script = component.script;
 	}
 
+	const hasExplicitDimensions = position.width > 0 && position.height > 0;
+
 	return {
 		id: component.id,
 		type: nodeType,
 		position: { x: position.x, y: position.y },
 		style: { width: position.width, height: position.height },
+		...(hasExplicitDimensions
+			? {
+					initialWidth: position.width,
+					initialHeight: position.height,
+					handles: buildNodeHandles(
+						inputs,
+						outputs,
+						position.width,
+						position.height
+					),
+				}
+			: {}),
 		data: nodeData,
 		className: runtimeClasses.join(" "),
 		zIndex: 10,

@@ -1,5 +1,5 @@
 import {
-	executeGhFlowWorkerTask,
+	executeGhFlowWorkerTaskAsync,
 	type GhFlowWorkerRequest,
 	type GhFlowWorkerResponse,
 } from "./gh-flow-worker-tasks";
@@ -14,10 +14,10 @@ interface WorkerScope {
 
 const workerScope = globalThis as unknown as WorkerScope;
 
-workerScope.addEventListener("message", (event) => {
+workerScope.addEventListener("message", async (event) => {
 	const request = event.data;
 	try {
-		const result = executeGhFlowWorkerTask(request);
+		const result = await executeGhFlowWorkerTaskAsync(request);
 		const response: GhFlowWorkerResponse = {
 			id: request.id,
 			ok: true,

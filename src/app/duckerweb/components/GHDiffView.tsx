@@ -3,6 +3,7 @@ import {
 	Clipboard,
 	FileUp,
 	GitCompareArrows,
+	Loader2,
 	Move,
 	RotateCcw,
 } from "lucide-react";
@@ -20,6 +21,7 @@ import { useModifierKeyLabel } from "../../hooks/use-modifier-key-label";
 type GHDiffViewProps = {
 	diff: GHDiffResult | null;
 	error: string;
+	isLoading?: boolean;
 	onPasteComparison: () => void;
 	onFileSelected: (file: File) => void;
 	onClearComparison: () => void;
@@ -156,6 +158,7 @@ let canvasRemountSeq = 0;
 export function GHDiffView({
 	diff,
 	error,
+	isLoading = false,
 	onPasteComparison,
 	onFileSelected,
 	onClearComparison,
@@ -178,20 +181,90 @@ export function GHDiffView({
 		setFilter(null);
 	}, [diff]);
 
+	const connectionKeys = useMemo(() => {
+		if (!diff) return new Set<string>();
+		const keys = new Set<string>();
+		for (const edge of diff.edges) {
+			if (edge.data?.diffStatus !== "unchanged") {
+				keys.add(edge.source);
+				keys.add(edge.target);
+			}
+		}
+		return keys;
+	}, [diff]);
+
+	const visibleComponents = useMemo(() => {
+		if (!diff) return [];
+		return diff.components.filter((component) => {
+			if (filter === "layout") return component.layoutMoved;
+			if (filter === "connections") return connectionKeys.has(component.key);
+			if (filter) return component.status === filter;
+			return component.status !== "unchanged" || component.layoutMoved;
+		});
+	}, [diff, filter, connectionKeys]);
+
+	const visibleKeys = useMemo(
+		() => new Set(visibleComponents.map((component) => component.key)),
+		[visibleComponents]
+	);
+
+	// Keep original array/object references when unfiltered so clicking items
+	// to focus never triggers a full ReactFlow node/edge diff or re-render.
+	const canvasNodes = useMemo(() => {
+		if (!diff) return [];
+		if (!filter) return diff.nodes;
+		return diff.nodes.map((node) => {
+			if (visibleKeys.has(node.id)) return node;
+			return {
+				...node,
+				className: cn(node.className, "gh-diff-filter-ghost"),
+			};
+		});
+	}, [diff, filter, visibleKeys]);
+
+	const canvasEdges = useMemo(() => {
+		if (!diff) return [];
+		if (!filter) return diff.edges;
+		return diff.edges.map((edge) => {
+			const isMatch =
+				filter === "connections"
+					? edge.data?.diffStatus !== "unchanged"
+					: visibleKeys.has(edge.source) && visibleKeys.has(edge.target);
+			if (isMatch) return edge;
+			return {
+				...edge,
+				style: {
+					...edge.style,
+					opacity: 0.14,
+				},
+			};
+		});
+	}, [diff, filter, visibleKeys]);
+
 	if (!diff) {
 		return (
 			<div className="mx-auto flex min-h-[380px] max-w-3xl items-center justify-center py-8">
 				<div className="w-full rounded-2xl border border-dashed border-neutral-700 bg-neutral-950/70 p-6 text-center sm:p-10">
 					<div className="mx-auto mb-5 flex h-12 w-12 items-center justify-center rounded-full border border-yellow-400/25 bg-yellow-400/10">
-						<GitCompareArrows className="h-6 w-6 text-yellow-300" />
+						{isLoading ? (
+							<Loader2 className="h-6 w-6 animate-spin text-yellow-300" />
+						) : (
+							<GitCompareArrows className="h-6 w-6 text-yellow-300" />
+						)}
 					</div>
 					<p className="text-xs font-semibold tracking-[0.18em] text-neutral-500 uppercase">
-						{comparisonRejected ? "Comparison stopped" : "Original loaded"}
+						{isLoading
+							? "Comparing definitions"
+							: comparisonRejected
+								? "Comparison stopped"
+								: "Original loaded"}
 					</p>
 					<h2 className="mt-2 text-xl font-semibold text-neutral-100">
-						{comparisonRejected
-							? "Definitions appear unrelated"
-							: "Add the changed definition"}
+						{isLoading
+							? "Computing logic diff..."
+							: comparisonRejected
+								? "Definitions appear unrelated"
+								: "Add the changed definition"}
 					</h2>
 					{comparisonRejected ? (
 						<>
@@ -248,42 +321,6 @@ export function GHDiffView({
 		diff.counts.removed +
 		diff.addedWires +
 		diff.removedWires;
-	const changedEdges = diff.edges.filter(
-		(edge) => edge.data?.diffStatus !== "unchanged"
-	);
-	const connectionKeys = new Set(
-		changedEdges.flatMap((edge) => [edge.source, edge.target])
-	);
-	const visibleComponents = diff.components.filter((component) => {
-		if (filter === "layout") return component.layoutMoved;
-		if (filter === "connections") return connectionKeys.has(component.key);
-		if (filter) return component.status === filter;
-		return component.status !== "unchanged" || component.layoutMoved;
-	});
-	const visibleKeys = new Set(
-		visibleComponents.map((component) => component.key)
-	);
-	const canvasNodes = diff.nodes.map((node) => ({
-		...node,
-		className: cn(
-			node.className,
-			filter && !visibleKeys.has(node.id) && "gh-diff-filter-ghost"
-		),
-	}));
-	const canvasEdges = diff.edges.map((edge) => {
-		const isMatch =
-			!filter ||
-			(filter === "connections"
-				? edge.data?.diffStatus !== "unchanged"
-				: visibleKeys.has(edge.source) && visibleKeys.has(edge.target));
-		return {
-			...edge,
-			style: {
-				...edge.style,
-				opacity: filter && !isMatch ? 0.14 : edge.style?.opacity,
-			},
-		};
-	});
 	const toggleFilter = (next: DiffFilter) =>
 		setFilter((current) => (current === next ? null : next));
 
@@ -295,6 +332,12 @@ export function GHDiffView({
 						<h2 className="text-lg font-semibold text-neutral-100">
 							Logic diff
 						</h2>
+						{isLoading && (
+							<span className="inline-flex items-center gap-1.5 rounded-full bg-neutral-800 px-2.5 py-1 text-xs font-medium text-neutral-300">
+								<Loader2 className="h-3 w-3 animate-spin" aria-hidden />
+								Updating...
+							</span>
+						)}
 						<span
 							className={cn(
 								"rounded-full px-2.5 py-1 text-xs font-semibold",
@@ -448,6 +491,10 @@ export function GHDiffView({
 									<button
 										key={component.key}
 										type="button"
+										style={{
+											contentVisibility: "auto",
+											containIntrinsicSize: "auto 56px",
+										}}
 										onClick={() =>
 											setFocus((previous) => ({
 												nodeId: component.key,

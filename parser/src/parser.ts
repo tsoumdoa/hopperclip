@@ -83,12 +83,9 @@ function extractItems(chunk: XmlChunk): Record<string, unknown> {
 				result[key] = true;
 			} else if (text === "false") {
 				result[key] = false;
-			} else if (
-				typeof text === "string" &&
-				!isNaN(Number(text)) &&
-				text !== ""
-			) {
-				result[key] = Number(text);
+			} else if (typeof text === "string" && text !== "") {
+				const numeric = Number(text);
+				result[key] = Number.isNaN(numeric) ? text : numeric;
 			} else {
 				result[key] = text;
 			}
@@ -464,16 +461,22 @@ function parseComponentValue(
 
 function parseVisuals(
 	containerChunk: XmlChunk,
-	containerItems: Record<string, unknown>
+	containerItems: Record<string, unknown>,
+	preExtractedAttrItems?: Record<string, unknown> | null
 ): Visuals | undefined {
 	const visuals: Visuals = {};
 	let hasVisuals = false;
 
 	// Parse bounds from Attributes chunk
-	const attributesChunk = findChunk(containerChunk, "Attributes");
-	if (attributesChunk) {
-		const attrItems = extractItems(attributesChunk);
+	const attrItems =
+		preExtractedAttrItems !== undefined
+			? preExtractedAttrItems
+			: (() => {
+					const attributesChunk = findChunk(containerChunk, "Attributes");
+					return attributesChunk ? extractItems(attributesChunk) : null;
+				})();
 
+	if (attrItems) {
 		if (attrItems.Bounds) {
 			const bounds = attrItems.Bounds as {
 				x: number;
@@ -504,7 +507,8 @@ function parseVisuals(
 function parseComponentState(
 	containerChunk: XmlChunk,
 	containerItems: Record<string, unknown>,
-	hiddenWhenUnspecified: boolean
+	hiddenWhenUnspecified: boolean,
+	preExtractedAttrItems?: Record<string, unknown> | null
 ): ComponentState {
 	const state: ComponentState = {
 		hidden:
@@ -516,12 +520,15 @@ function parseComponentState(
 	};
 
 	// Selected lives in Attributes, not Container items.
-	const attributesChunk = findChunk(containerChunk, "Attributes");
-	if (attributesChunk) {
-		const attrItems = extractItems(attributesChunk);
-		if (attrItems.Selected !== undefined) {
-			state.selected = attrItems.Selected === true;
-		}
+	const attrItems =
+		preExtractedAttrItems !== undefined
+			? preExtractedAttrItems
+			: (() => {
+					const attributesChunk = findChunk(containerChunk, "Attributes");
+					return attributesChunk ? extractItems(attributesChunk) : null;
+				})();
+	if (attrItems && attrItems.Selected !== undefined) {
+		state.selected = attrItems.Selected === true;
 	}
 
 	return state;
@@ -530,7 +537,7 @@ function parseComponentState(
 interface ParsedComponent {
 	component: Component;
 	instanceGuid: string;
-	objectChunk: XmlChunk;
+	containerChunk: XmlChunk;
 }
 
 function parseComponent(
@@ -723,7 +730,9 @@ function parseComponent(
 
 	// Parse visuals if option is enabled
 	if (options?.includeVisuals) {
-		const visuals = parseVisuals(containerChunk, containerItems);
+		const attributesChunk = findChunk(containerChunk, "Attributes");
+		const attrItems = attributesChunk ? extractItems(attributesChunk) : null;
+		const visuals = parseVisuals(containerChunk, containerItems, attrItems);
 		if (visuals) {
 			component.visuals = visuals;
 		}
@@ -731,11 +740,12 @@ function parseComponent(
 		component.state = parseComponentState(
 			containerChunk,
 			containerItems,
-			isExternalPluginComponent
+			isExternalPluginComponent,
+			attrItems
 		);
 	}
 
-	return { component, instanceGuid, objectChunk };
+	return { component, instanceGuid, containerChunk };
 }
 
 export function parseGrasshopper(
@@ -824,16 +834,6 @@ export function parseGrasshopper(
 		components[uniqueId] = parsed.component;
 		guidToId.set(parsed.instanceGuid, uniqueId);
 
-		// Also map InstanceGuid if it exists and is different
-		const containerChunk = findChunk(objectChunk, "Container");
-		if (containerChunk) {
-			const containerItems = extractItems(containerChunk);
-			const instanceGuid = containerItems.InstanceGuid as string;
-			if (instanceGuid && instanceGuid !== parsed.instanceGuid) {
-				guidToId.set(instanceGuid, uniqueId);
-			}
-		}
-
 		// Map output port GUIDs → full handle ID ("${componentId}.${portKey}")
 		// so input.source referencing an output port resolves to the correct handle
 		for (const [portKey, outputPort] of Object.entries(
@@ -895,16 +895,13 @@ export function parseGrasshopper(
 	}
 
 	// Resolve group members
-	for (const { id: compId, parsed } of parsedComponents) {
+	for (const { parsed } of parsedComponents) {
 		const component = parsed.component;
 		if (component.type === "Group") {
-			const containerChunk = findChunk(parsed.objectChunk, "Container");
-			if (containerChunk) {
-				const memberGuids = extractIndexedItems(containerChunk, "ID");
-				component.members = memberGuids
-					.map((guid) => guidToId.get(guid))
-					.filter((id): id is string => id !== undefined);
-			}
+			const memberGuids = extractIndexedItems(parsed.containerChunk, "ID");
+			component.members = memberGuids
+				.map((guid) => guidToId.get(guid))
+				.filter((id): id is string => id !== undefined);
 		}
 	}
 
@@ -956,22 +953,19 @@ export function parseGrasshopper(
 	};
 }
 
+const GH_XML_PARSER = new XMLParser({
+	ignoreAttributes: false,
+	attributeNamePrefix: "",
+	parseAttributeValue: false,
+	parseTagValue: false,
+	trimValues: true,
+	isArray: (name) => name === "item" || name === "chunk",
+});
+
 export function buildGhJson(
 	xmlContent: string,
 	options?: ParseOptions
 ): ParsedGrasshopper {
-	const parser = new XMLParser({
-		ignoreAttributes: false,
-		attributeNamePrefix: "",
-		parseAttributeValue: false,
-		parseTagValue: false,
-		trimValues: true,
-		isArray: (name) => {
-			// Always return arrays for these elements
-			return ["item", "chunk"].includes(name);
-		},
-	});
-
-	const parsed = parser.parse(xmlContent) as ParsedXml;
+	const parsed = GH_XML_PARSER.parse(xmlContent) as ParsedXml;
 	return parseGrasshopper(parsed, options);
 }

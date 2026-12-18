@@ -1,10 +1,19 @@
+import { readFileSync } from "node:fs";
 import type { Edge } from "@xyflow/react";
 import { describe, expect, test } from "vitest";
+import { buildGhJson } from "parser/src/parser";
+import { generateFlowData } from "../gh-flow-generator";
+import {
+	buildConnectedHandleSet,
+	isHandleConnected,
+} from "./flow-perf-context";
 import {
 	LARGE_GRAPH_EDGE_THRESHOLD,
 	LARGE_GRAPH_NODE_THRESHOLD,
+	LOW_DETAIL_ZOOM_THRESHOLD,
 	resolveVisibleEdges,
 	shouldOnlyRenderVisibleElements,
+	shouldUseLowDetailZoom,
 } from "./GHFlowCanvas";
 
 describe("shouldOnlyRenderVisibleElements", () => {
@@ -73,5 +82,61 @@ describe("resolveVisibleEdges", () => {
 		expect(revealedAll[0]).toBe(normal);
 		expect(revealedAll[1].data?.isRevealed).toBe(true);
 		expect(revealedAll[2].data?.isRevealed).toBe(true);
+	});
+});
+
+describe("shouldUseLowDetailZoom", () => {
+	test("only enables low-detail LOD on large graphs below the zoom threshold", () => {
+		expect(shouldUseLowDetailZoom(0.15, false)).toBe(false);
+		expect(shouldUseLowDetailZoom(LOW_DETAIL_ZOOM_THRESHOLD - 0.01, true)).toBe(
+			true
+		);
+		expect(shouldUseLowDetailZoom(LOW_DETAIL_ZOOM_THRESHOLD, true)).toBe(false);
+		expect(shouldUseLowDetailZoom(1, true)).toBe(false);
+	});
+});
+
+describe("connected handle lookup", () => {
+	test("identifies only ports referenced by edges while supporting unqualified edges", () => {
+		const edges: Edge[] = [
+			{
+				id: "e1",
+				source: "a",
+				sourceHandle: "a.out",
+				target: "b",
+				targetHandle: "b.in",
+			},
+		];
+		const connected = buildConnectedHandleSet(edges);
+
+		expect(isHandleConnected(connected, "source", "a.out")).toBe(true);
+		expect(isHandleConnected(connected, "target", "b.in")).toBe(true);
+		expect(isHandleConnected(connected, "source", "a.unused")).toBe(false);
+		expect(isHandleConnected(connected, "target", "b.unused")).toBe(false);
+		expect(isHandleConnected(null, "source", "anything")).toBe(true);
+
+		const unqualified = buildConnectedHandleSet([
+			{ id: "e2", source: "a", target: "b" },
+		]);
+		expect(isHandleConnected(unqualified, "source", "a.out")).toBe(true);
+		expect(isHandleConnected(unqualified, "target", undefined)).toBe(true);
+	});
+});
+
+describe("pre-computed node dimensions and handles", () => {
+	test("populates initialWidth, initialHeight, and handles for bounded components", () => {
+		const xml = readFileSync("parser/sand/xmls/brep-area-Wire.xml", "utf8");
+		const parsed = buildGhJson(xml, { includeVisuals: true });
+		const { nodes } = generateFlowData(parsed);
+
+		expect(nodes.length).toBeGreaterThan(0);
+		for (const node of nodes) {
+			expect(node.initialWidth).toBeGreaterThan(0);
+			expect(node.initialHeight).toBeGreaterThan(0);
+			expect(Array.isArray(node.handles)).toBe(true);
+			const expectedCount =
+				(node.data.inputs?.length ?? 0) + (node.data.outputs?.length ?? 0);
+			expect(node.handles?.length).toBe(expectedCount);
+		}
 	});
 });

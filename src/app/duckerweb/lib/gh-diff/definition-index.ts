@@ -5,6 +5,7 @@ export type DefinitionIndex = {
 	componentsByKey: Map<string, Component>;
 	identityById: Map<string, string>;
 	componentIds: string[];
+	componentIdSet: Set<string>;
 };
 
 export function componentKey(component: Component): string {
@@ -15,6 +16,9 @@ export function indexDefinition(
 	definition: ParsedGrasshopper
 ): DefinitionIndex {
 	const components = Object.values(definition.components);
+	const componentIds = components
+		.map((component) => component.id)
+		.sort((a, b) => b.length - a.length);
 
 	return {
 		definition,
@@ -24,9 +28,8 @@ export function indexDefinition(
 		identityById: new Map(
 			components.map((component) => [component.id, componentKey(component)])
 		),
-		componentIds: components
-			.map((component) => component.id)
-			.sort((a, b) => b.length - a.length),
+		componentIds,
+		componentIdSet: new Set(componentIds),
 	};
 }
 
@@ -34,9 +37,18 @@ export function resolveEndpointComponent(
 	index: DefinitionIndex,
 	endpoint: string
 ): string | undefined {
-	return index.componentIds.find(
-		(id) => endpoint === id || endpoint.startsWith(`${id}.`)
-	);
+	if (index.componentIdSet.has(endpoint)) return endpoint;
+
+	// Walk dot-delimited prefixes right-to-left so we find the longest matching
+	// component ID in O(dots) instead of scanning every component ID.
+	let dotIndex = endpoint.lastIndexOf(".");
+	while (dotIndex > 0) {
+		const candidate = endpoint.slice(0, dotIndex);
+		if (index.componentIdSet.has(candidate)) return candidate;
+		dotIndex = endpoint.lastIndexOf(".", dotIndex - 1);
+	}
+
+	return undefined;
 }
 
 export function endpointPortKey(

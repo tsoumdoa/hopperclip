@@ -1,5 +1,10 @@
 import type { ParsedGrasshopper } from "parser/src/types";
 import type {
+	DiffComparisonResolution,
+	DiffMatchMode,
+} from "../duckerweb/gh-diff";
+import type {
+	DuckerwebWorkerImportResult,
 	FlowResult,
 	GhFlowWorkerRequest,
 	GhFlowWorkerResponse,
@@ -9,7 +14,12 @@ import type {
 	ScriptMetrics,
 } from "./gh-flow-worker-tasks";
 
-export type { FlowResult, MetricsAndFlowResult, ScriptMetrics };
+export type {
+	DuckerwebWorkerImportResult,
+	FlowResult,
+	MetricsAndFlowResult,
+	ScriptMetrics,
+};
 
 export interface WorkerLike {
 	postMessage(message: GhFlowWorkerRequest): void;
@@ -47,8 +57,9 @@ const DEFAULT_IDLE_TIMEOUT_MS = 60_000;
 async function defaultFallback<T extends GhFlowWorkerTaskPayload>(
 	payload: T
 ): Promise<GhFlowWorkerResultMap[T["type"]]> {
-	const { executeGhFlowWorkerTask } = await import("./gh-flow-worker-tasks");
-	return executeGhFlowWorkerTask(payload);
+	const { executeGhFlowWorkerTaskAsync } =
+		await import("./gh-flow-worker-tasks");
+	return executeGhFlowWorkerTaskAsync(payload);
 }
 
 function defaultWorkerFactory(): WorkerLike | null {
@@ -336,6 +347,60 @@ export function compressGhXmlInWorker(
 		{
 			type: "compress",
 			xml,
+		},
+		options.signal
+	);
+}
+
+export function importDuckerwebXmlInWorker(
+	xml: string,
+	options: {
+		source: "clipboard" | "file";
+		includeFlow?: boolean;
+		normalize?: boolean;
+		signal?: AbortSignal;
+	}
+): Promise<DuckerwebWorkerImportResult> {
+	return flowWorkerLane.run(
+		{
+			type: "duckerwebImportXml",
+			xml,
+			source: options.source,
+			includeFlow: options.includeFlow ?? true,
+			normalize: options.normalize,
+		},
+		options.signal
+	);
+}
+
+export function importDuckerwebFileInWorker(
+	buffer: ArrayBuffer,
+	fileName: string,
+	options: { includeFlow?: boolean; signal?: AbortSignal } = {}
+): Promise<DuckerwebWorkerImportResult> {
+	return flowWorkerLane.run(
+		{
+			type: "duckerwebImportFile",
+			buffer,
+			fileName,
+			includeFlow: options.includeFlow ?? true,
+		},
+		options.signal
+	);
+}
+
+export function computeDuckerwebDiffInWorker(
+	before: ParsedGrasshopper,
+	after: ParsedGrasshopper,
+	mode: DiffMatchMode,
+	options: { signal?: AbortSignal } = {}
+): Promise<DiffComparisonResolution> {
+	return flowWorkerLane.run(
+		{
+			type: "duckerwebDiff",
+			before,
+			after,
+			mode,
 		},
 		options.signal
 	);

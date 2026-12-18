@@ -1,8 +1,12 @@
+import { memo } from "react";
 import type { GHValueListNodeProps } from "../types/type";
 import { GHHandle } from "./Handle";
 import { HandlePosition } from "./HandlePosition";
 
-export function GHValueListNode({ data, selected }: GHValueListNodeProps) {
+export const GHValueListNode = memo(function GHValueListNode({
+	data,
+	selected,
+}: GHValueListNodeProps) {
 	const outputs = data.outputs ?? [];
 	const bounded = data.usesGrasshopperBounds === true;
 
@@ -40,4 +44,4 @@ export function GHValueListNode({ data, selected }: GHValueListNodeProps) {
 			</HandlePosition>
 		</div>
 	);
-}
+});

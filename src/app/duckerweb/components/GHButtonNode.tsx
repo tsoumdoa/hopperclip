@@ -1,7 +1,11 @@
+import { memo } from "react";
 import type { GHButtonNodeProps } from "../types/type";
 import { GHHandle } from "./Handle";
 
-export function GHButtonNode({ data, selected }: GHButtonNodeProps) {
+export const GHButtonNode = memo(function GHButtonNode({
+	data,
+	selected,
+}: GHButtonNodeProps) {
 	const bounded = data.usesGrasshopperBounds === true;
 	return (
 		<div
@@ -22,4 +26,4 @@ export function GHButtonNode({ data, selected }: GHButtonNodeProps) {
 			/>
 		</div>
 	);
-}
+});

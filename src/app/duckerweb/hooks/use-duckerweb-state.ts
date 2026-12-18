@@ -1,15 +1,16 @@
-import { useCallback, useMemo, useReducer, useRef } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
 import type { Dispatch, SetStateAction } from "react";
-import { buildGhJson } from "parser/src/parser";
 import type { ParsedGrasshopper } from "parser/src/types";
-import { validateGhXml } from "../../utils/gh-xml";
-import { GhFileError, ghFileToGhXml } from "../../utils/gh-file";
+import { validateAndParseGhXml } from "../../utils/gh-xml";
+import { GhFileError } from "../../utils/gh-file";
 import { generateFlowData } from "../gh-flow-generator";
+import { formatOverlapRejection, type DiffMatchMode } from "../gh-diff";
 import {
-	formatOverlapRejection,
-	resolveDiffComparison,
-	type DiffMatchMode,
-} from "../gh-diff";
+	computeDuckerwebDiffInWorker,
+	importDuckerwebFileInWorker,
+	importDuckerwebXmlInWorker,
+	isWorkerAbortError,
+} from "../../lib/gh-flow-worker";
 import type {
 	DuckerwebActions,
 	DuckerwebImportResult,
@@ -24,31 +25,26 @@ export function prepareDuckerwebImport(
 	xml: string,
 	source: "clipboard" | "file"
 ): DuckerwebImportResult {
-	const { isValid, errorMsg } = validateGhXml(xml);
+	const result = validateAndParseGhXml(xml, { includeVisuals: true });
 
-	if (!isValid) {
+	if (!result.ok) {
 		return {
 			ok: false,
-			error: `${source === "file" ? "Selected" : "Pasted"} GhXml is not valid: \n${errorMsg}`,
+			error:
+				result.kind === "validation"
+					? `${source === "file" ? "Selected" : "Pasted"} GhXml is not valid: \n${result.errorMsg}`
+					: `Failed to parse XML: ${result.errorMsg}`,
 		};
 	}
 
-	try {
-		const parsedData = buildGhJson(xml, { includeVisuals: true });
-		const flowData = generateFlowData(parsedData);
+	const flowData = generateFlowData(result.parsedData);
 
-		return {
-			ok: true,
-			parsedData,
-			nodes: flowData.nodes as GHNode[],
-			edges: flowData.edges,
-		};
-	} catch (err) {
-		return {
-			ok: false,
-			error: `Failed to parse XML: ${err instanceof Error ? err.message : "Unknown error"}`,
-		};
-	}
+	return {
+		ok: true,
+		parsedData: result.parsedData,
+		nodes: flowData.nodes as GHNode[],
+		edges: flowData.edges,
+	};
 }
 
 export function resolveDuckerwebPasteTarget(
@@ -81,9 +77,11 @@ const initialState: DuckerwebState = {
 	nodes: [],
 	edges: [],
 	error: "",
+	isImporting: false,
 	comparisonData: null,
 	diffResult: null,
 	diffError: "",
+	isDiffing: false,
 	fileName: "",
 	comparisonFileName: "",
 	comparisonRejected: false,
@@ -127,9 +125,9 @@ function duckerwebReducer(
 ): DuckerwebState {
 	switch (action.type) {
 		case "importStart":
-			return { ...state, xmlError: "", error: "" };
+			return { ...state, xmlError: "", error: "", isImporting: true };
 		case "importError":
-			return { ...state, xmlError: action.message };
+			return { ...state, xmlError: action.message, isImporting: false };
 		case "ingestOriginal":
 			return {
 				...state,
@@ -141,18 +139,30 @@ function duckerwebReducer(
 				nodes: action.nodes,
 				edges: action.edges,
 				error: "",
+				isImporting: false,
 				comparisonData: null,
 				diffResult: null,
 				diffError: "",
+				isDiffing: false,
 				fileName: action.name ?? DEFAULT_FILE_NAME,
 				comparisonFileName: "",
 				comparisonRejected: false,
 				diffNotice: "",
 			};
 		case "comparisonStart":
-			return { ...state, diffError: "", comparisonRejected: false };
+			return {
+				...state,
+				diffError: "",
+				comparisonRejected: false,
+				isDiffing: true,
+			};
 		case "comparisonError":
-			return { ...state, diffError: action.message, comparisonRejected: false };
+			return {
+				...state,
+				diffError: action.message,
+				comparisonRejected: false,
+				isDiffing: false,
+			};
 		case "startComparisonView":
 			return {
 				...state,
@@ -167,6 +177,7 @@ function duckerwebReducer(
 				diffResult: action.result,
 				diffNotice: action.notice,
 				diffError: "",
+				isDiffing: false,
 			};
 		case "comparisonRejected":
 			return {
@@ -176,6 +187,7 @@ function duckerwebReducer(
 				diffResult: null,
 				diffNotice: "",
 				diffError: action.message,
+				isDiffing: false,
 			};
 		case "clearComparison":
 			return {
@@ -183,6 +195,7 @@ function duckerwebReducer(
 				comparisonData: null,
 				diffResult: null,
 				diffError: "",
+				isDiffing: false,
 				comparisonFileName: "",
 				comparisonRejected: false,
 				diffNotice: "",
@@ -213,36 +226,111 @@ export function useDuckerwebState(): {
 
 	const activeRequest = useRef(0);
 	const activeComparisonRequest = useRef(0);
+	const importAbortRef = useRef<AbortController | null>(null);
+	const comparisonAbortRef = useRef<AbortController | null>(null);
 	// Clipboard and file imports resolve asynchronously, so the mode has to be
 	// read when the diff runs — not when the import callback was created — or a
 	// toggle made mid-read would be ignored by the diff it is meant to control.
 	const matchModeRef = useRef<DiffMatchMode>("instance");
 
+	const beginImportRequest = useCallback(() => {
+		importAbortRef.current?.abort();
+		const controller = new AbortController();
+		importAbortRef.current = controller;
+		const requestId = ++activeRequest.current;
+		dispatch({ type: "importStart" });
+		return { requestId, signal: controller.signal };
+	}, []);
+
+	const beginComparisonRequest = useCallback(() => {
+		comparisonAbortRef.current?.abort();
+		const controller = new AbortController();
+		comparisonAbortRef.current = controller;
+		const requestId = ++activeComparisonRequest.current;
+		dispatch({ type: "comparisonStart" });
+		return { requestId, signal: controller.signal };
+	}, []);
+
+	useEffect(() => {
+		return () => {
+			importAbortRef.current?.abort();
+			comparisonAbortRef.current?.abort();
+		};
+	}, []);
+
 	const applyComparisonResult = useCallback(
-		(
+		async (
 			before: ParsedGrasshopper,
 			after: ParsedGrasshopper,
-			mode: DiffMatchMode
+			mode: DiffMatchMode,
+			requestId: number,
+			signal: AbortSignal
 		) => {
-			const resolution = resolveDiffComparison(before, after, mode);
-			if (!resolution.result) {
-				dispatch({
-					type: "comparisonRejected",
+			try {
+				const resolution = await computeDuckerwebDiffInWorker(
+					before,
 					after,
-					message: formatOverlapRejection(
-						resolution.overlap,
-						resolution.failedTypeOverlap
-					),
+					mode,
+					{ signal }
+				);
+				if (requestId !== activeComparisonRequest.current) return;
+				if (!resolution.result) {
+					dispatch({
+						type: "comparisonRejected",
+						after,
+						message: formatOverlapRejection(
+							resolution.overlap,
+							resolution.failedTypeOverlap
+						),
+					});
+					return;
+				}
+				dispatch({
+					type: "comparisonApplied",
+					after,
+					result: resolution.result,
+					notice: resolution.fellBackToType
+						? "Instance IDs did not overlap enough, so Ducker matched components by type GUID instead."
+						: "",
 				});
-				return;
+			} catch (err) {
+				if (
+					isWorkerAbortError(err) ||
+					requestId !== activeComparisonRequest.current
+				) {
+					return;
+				}
+				dispatch({
+					type: "comparisonError",
+					message: `Failed to compare definitions: ${err instanceof Error ? err.message : "Unknown error"}`,
+				});
 			}
+		},
+		[]
+	);
+
+	const commitOriginalImport = useCallback(
+		(
+			xml: string,
+			source: "clipboard" | "file",
+			parsed: ParsedGrasshopper,
+			nodes: GHNode[],
+			edges: Edge[],
+			name?: string
+		) => {
+			// Any comparison already being read captured the previous original.
+			// Invalidate it before committing this replacement so it cannot publish
+			// a stale diff after the new original is visible.
+			comparisonAbortRef.current?.abort();
+			activeComparisonRequest.current += 1;
 			dispatch({
-				type: "comparisonApplied",
-				after,
-				result: resolution.result,
-				notice: resolution.fellBackToType
-					? "Instance IDs did not overlap enough, so Ducker matched components by type GUID instead."
-					: "",
+				type: "ingestOriginal",
+				xml,
+				source,
+				parsedData: parsed,
+				nodes,
+				edges,
+				name,
 			});
 		},
 		[]
@@ -253,75 +341,115 @@ export function useDuckerwebState(): {
 	 * file drop, so the UX is identical regardless of input source.
 	 */
 	const ingestXml = useCallback(
-		(xml: string, source: "clipboard" | "file", name?: string) => {
-			const result = prepareDuckerwebImport(xml, source);
-			if (!result.ok) {
-				dispatch({ type: "importError", message: result.error });
-				return;
+		async (
+			xml: string,
+			source: "clipboard" | "file",
+			requestId: number,
+			signal: AbortSignal,
+			name?: string
+		) => {
+			try {
+				const result = await importDuckerwebXmlInWorker(xml, {
+					source,
+					includeFlow: true,
+					signal,
+				});
+				if (requestId !== activeRequest.current) return;
+				if (!result.ok) {
+					dispatch({ type: "importError", message: result.error });
+					return;
+				}
+				commitOriginalImport(
+					result.xml,
+					source,
+					result.parsedData,
+					result.nodes,
+					result.edges,
+					name
+				);
+			} catch (err) {
+				if (isWorkerAbortError(err) || requestId !== activeRequest.current) {
+					return;
+				}
+				dispatch({
+					type: "importError",
+					message: `Failed to parse XML: ${err instanceof Error ? err.message : "Unknown error"}`,
+				});
 			}
-			// Any comparison already being read captured the previous original.
-			// Invalidate it before committing this replacement so it cannot publish
-			// a stale diff after the new original is visible.
-			activeComparisonRequest.current += 1;
-			dispatch({
-				type: "ingestOriginal",
-				xml,
-				source,
-				parsedData: result.parsedData,
-				nodes: result.nodes,
-				edges: result.edges,
-				name,
-			});
 		},
-		[]
+		[commitOriginalImport]
 	);
 
 	const ingestComparisonXml = useCallback(
-		(xml: string, source: "clipboard" | "file", name?: string) => {
+		async (
+			xml: string,
+			source: "clipboard" | "file",
+			requestId: number,
+			signal: AbortSignal,
+			name?: string
+		) => {
 			if (!parsedData) return;
-			const result = prepareDuckerwebImport(xml, source);
-			if (!result.ok) {
-				// Leave any notice in place: it still describes the diff on screen.
-				dispatch({ type: "comparisonError", message: result.error });
-				return;
+			try {
+				const result = await importDuckerwebXmlInWorker(xml, {
+					source,
+					includeFlow: false,
+					signal,
+				});
+				if (requestId !== activeComparisonRequest.current) return;
+				if (!result.ok) {
+					// Leave any notice in place: it still describes the diff on screen.
+					dispatch({ type: "comparisonError", message: result.error });
+					return;
+				}
+				dispatch({ type: "startComparisonView", name });
+				await applyComparisonResult(
+					parsedData,
+					result.parsedData,
+					matchModeRef.current,
+					requestId,
+					signal
+				);
+			} catch (err) {
+				if (
+					isWorkerAbortError(err) ||
+					requestId !== activeComparisonRequest.current
+				) {
+					return;
+				}
+				dispatch({
+					type: "comparisonError",
+					message: `Failed to parse XML: ${err instanceof Error ? err.message : "Unknown error"}`,
+				});
 			}
-			dispatch({ type: "startComparisonView", name });
-			applyComparisonResult(
-				parsedData,
-				result.parsedData,
-				matchModeRef.current
-			);
 		},
 		[applyComparisonResult, parsedData]
 	);
 
 	const applyPastedXml = useCallback(
-		(text: string, requestId: number) => {
+		(text: string, requestId: number, signal: AbortSignal) => {
 			if (requestId !== activeRequest.current) return;
 			if (text.length === 0) {
 				dispatch({ type: "importError", message: "Clipboard is empty" });
 				return;
 			}
-			ingestXml(text, "clipboard");
+			void ingestXml(text, "clipboard", requestId, signal);
 		},
 		[ingestXml]
 	);
 
 	const handlePastedXml = useCallback(
 		(text: string) => {
-			const requestId = ++activeRequest.current;
-			dispatch({ type: "importStart" });
-			applyPastedXml(text, requestId);
+			const { requestId, signal } = beginImportRequest();
+			applyPastedXml(text, requestId, signal);
 		},
-		[applyPastedXml]
+		[applyPastedXml, beginImportRequest]
 	);
 
 	const handlePasteFromClipboard = useCallback(async () => {
-		const requestId = ++activeRequest.current;
-		dispatch({ type: "importStart" });
+		const { requestId, signal } = beginImportRequest();
 		try {
 			const text = await navigator.clipboard.readText();
-			applyPastedXml(text, requestId);
+			applyPastedXml(text, requestId, signal);
 		} catch (err) {
 			if (requestId !== activeRequest.current) return;
 			dispatch({
@@ -329,23 +457,40 @@ export function useDuckerwebState(): {
 				message: "Failed to read clipboard contents: \n" + String(err),
 			});
 		}
-	}, [applyPastedXml]);
+	}, [applyPastedXml, beginImportRequest]);
 
 	const handleFileSelected = useCallback(
 		async (pendingFile: File | Promise<File>) => {
-			const requestId = ++activeRequest.current;
-			dispatch({ type: "importStart" });
+			const { requestId, signal } = beginImportRequest();
 			let file: File | undefined;
 			try {
 				// Register remote imports before downloading, so a newer paste, file,
 				// or Clear also invalidates an in-flight sample download.
 				file = await pendingFile;
 				if (requestId !== activeRequest.current) return;
-				const xml = await ghFileToGhXml(file);
+				const buffer = await file.arrayBuffer();
 				if (requestId !== activeRequest.current) return;
-				ingestXml(xml, "file", file.name);
+				const result = await importDuckerwebFileInWorker(buffer, file.name, {
+					includeFlow: true,
+					signal,
+				});
+				if (requestId !== activeRequest.current) return;
+				if (!result.ok) {
+					dispatch({ type: "importError", message: result.error });
+					return;
+				}
+				commitOriginalImport(
+					result.xml,
+					"file",
+					result.parsedData,
+					result.nodes,
+					result.edges,
+					file.name
+				);
 			} catch (err) {
-				if (requestId !== activeRequest.current) return;
+				if (isWorkerAbortError(err) || requestId !== activeRequest.current) {
+					return;
+				}
 				dispatch({
 					type: "importError",
 					message:
@@ -357,10 +502,12 @@ export function useDuckerwebState(): {
 				});
 			}
 		},
-		[ingestXml]
+		[beginImportRequest, commitOriginalImport]
 	);
 
 	const handleClear = useCallback(() => {
+		importAbortRef.current?.abort();
+		comparisonAbortRef.current?.abort();
 		activeRequest.current += 1;
 		activeComparisonRequest.current += 1;
 		matchModeRef.current = "instance";
@@ -368,32 +515,30 @@ export function useDuckerwebState(): {
 	}, []);
 
 	const applyPastedComparisonXml = useCallback(
-		(text: string, requestId: number) => {
+		(text: string, requestId: number, signal: AbortSignal) => {
 			if (requestId !== activeComparisonRequest.current) return;
 			if (text.length === 0) {
 				dispatch({ type: "comparisonError", message: "Clipboard is empty" });
 				return;
 			}
-			ingestComparisonXml(text, "clipboard");
+			void ingestComparisonXml(text, "clipboard", requestId, signal);
 		},
 		[ingestComparisonXml]
 	);
 
 	const handlePastedComparisonXml = useCallback(
 		(text: string) => {
-			const requestId = ++activeComparisonRequest.current;
-			dispatch({ type: "comparisonStart" });
-			applyPastedComparisonXml(text, requestId);
+			const { requestId, signal } = beginComparisonRequest();
+			applyPastedComparisonXml(text, requestId, signal);
 		},
-		[applyPastedComparisonXml]
+		[applyPastedComparisonXml, beginComparisonRequest]
 	);
 
 	const handlePasteComparison = useCallback(async () => {
-		const requestId = ++activeComparisonRequest.current;
-		dispatch({ type: "comparisonStart" });
+		const { requestId, signal } = beginComparisonRequest();
 		try {
 			const text = await navigator.clipboard.readText();
-			applyPastedComparisonXml(text, requestId);
+			applyPastedComparisonXml(text, requestId, signal);
 		} catch (err) {
 			if (requestId !== activeComparisonRequest.current) return;
 			dispatch({
@@ -401,18 +546,39 @@ export function useDuckerwebState(): {
 				message: "Failed to read clipboard contents: \n" + String(err),
 			});
 		}
-	}, [applyPastedComparisonXml]);
+	}, [applyPastedComparisonXml, beginComparisonRequest]);
 
 	const handleComparisonFileSelected = useCallback(
 		async (file: File) => {
-			const requestId = ++activeComparisonRequest.current;
-			dispatch({ type: "comparisonStart" });
+			if (!parsedData) return;
+			const { requestId, signal } = beginComparisonRequest();
 			try {
-				const xml = await ghFileToGhXml(file);
+				const buffer = await file.arrayBuffer();
 				if (requestId !== activeComparisonRequest.current) return;
-				ingestComparisonXml(xml, "file", file.name);
+				const result = await importDuckerwebFileInWorker(buffer, file.name, {
+					includeFlow: false,
+					signal,
+				});
+				if (requestId !== activeComparisonRequest.current) return;
+				if (!result.ok) {
+					dispatch({ type: "comparisonError", message: result.error });
+					return;
+				}
+				dispatch({ type: "startComparisonView", name: file.name });
+				await applyComparisonResult(
+					parsedData,
+					result.parsedData,
+					matchModeRef.current,
+					requestId,
+					signal
+				);
 			} catch (err) {
-				if (requestId !== activeComparisonRequest.current) return;
+				if (
+					isWorkerAbortError(err) ||
+					requestId !== activeComparisonRequest.current
+				) {
+					return;
+				}
 				dispatch({
 					type: "comparisonError",
 					message:
@@ -424,10 +590,11 @@ export function useDuckerwebState(): {
 				});
 			}
 		},
-		[ingestComparisonXml]
+		[applyComparisonResult, beginComparisonRequest, parsedData]
 	);
 
 	const handleClearComparison = useCallback(() => {
+		comparisonAbortRef.current?.abort();
 		activeComparisonRequest.current += 1;
 		dispatch({ type: "clearComparison" });
 	}, []);
@@ -445,13 +612,16 @@ export function useDuckerwebState(): {
 				dispatch({ type: "clearDiffNotice" });
 				return;
 			}
-			applyComparisonResult(
+			const { requestId, signal } = beginComparisonRequest();
+			void applyComparisonResult(
 				parsedData,
 				comparisonData,
-				enabled ? "type" : "instance"
+				enabled ? "type" : "instance",
+				requestId,
+				signal
 			);
 		},
-		[applyComparisonResult, comparisonData, parsedData]
+		[applyComparisonResult, beginComparisonRequest, comparisonData, parsedData]
 	);
 
 	const actions = useMemo<DuckerwebActions>(
