@@ -71,9 +71,11 @@ function matchModeLabel(mode: GHDiffMatchMode, requestedTypeGuid: boolean) {
 }
 
 function MatchModeToggle({
+	disabled,
 	enabled,
 	onChange,
 }: {
+	disabled: boolean;
 	enabled: boolean;
 	onChange: (enabled: boolean) => void;
 }) {
@@ -89,6 +91,7 @@ function MatchModeToggle({
 			>
 				<input
 					type="checkbox"
+					disabled={disabled}
 					checked={enabled}
 					onChange={(event) => onChange(event.target.checked)}
 					className="peer sr-only"
@@ -286,6 +289,7 @@ export function GHDiffView({
 					)}
 					<div className="mt-5 flex justify-center">
 						<MatchModeToggle
+							disabled={isLoading}
 							enabled={matchByTypeGuid}
 							onChange={onMatchByTypeGuidChange}
 						/>
@@ -366,6 +370,7 @@ export function GHDiffView({
 				</div>
 				<div className="flex flex-wrap items-center gap-3">
 					<MatchModeToggle
+						disabled={isLoading}
 						enabled={matchByTypeGuid}
 						onChange={onMatchByTypeGuidChange}
 					/>

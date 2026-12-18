@@ -1,12 +1,8 @@
-import { memo, useContext } from "react";
+import { memo } from "react";
 import type { GHNodeProps, Port } from "../types/type";
 import { HANDLE_SIZE } from "./constants";
 import { GHHandle } from "./Handle";
-import {
-	ConnectedHandlesContext,
-	isHandleConnected,
-	useIsLowDetail,
-} from "./flow-perf-context";
+
 import { runtimePalette } from "../lib/runtime-palette";
 import { getPortContentWidth, PortLabel } from "./PortOptions";
 const SIDE_PADDING_X = 8;
@@ -43,10 +39,7 @@ function getPortTop(port: Port, index: number, count: number) {
 
 export const GHComponentNode = memo(function GHComponentNode({
 	data,
-	selected,
 }: GHNodeProps) {
-	const isLowDetail = useIsLowDetail();
-	const connectedHandles = useContext(ConnectedHandlesContext);
 	const inputs = data.inputs ?? [];
 	const outputs = data.outputs ?? [];
 
@@ -54,7 +47,6 @@ export const GHComponentNode = memo(function GHComponentNode({
 	const outputWidth = getComputedSideWidth(outputs, data.outputWidth);
 	const usesGrasshopperBounds =
 		data.inputWidth !== undefined && data.outputWidth !== undefined;
-	const simplifyPorts = isLowDetail && usesGrasshopperBounds;
 	const palette = runtimePalette(
 		data.runtimeState ?? "normal",
 		data.accentColor
@@ -63,9 +55,7 @@ export const GHComponentNode = memo(function GHComponentNode({
 	return (
 		<div className="relative h-full w-full overflow-visible">
 			<div
-				className={`relative flex h-full w-full overflow-hidden rounded-sm border font-sans text-[10px] shadow-md select-none ${
-					selected ? "border-[#444]" : "border-[#444]"
-				}`}
+				className={`relative flex h-full w-full overflow-hidden rounded-sm border border-[#444] font-sans text-[10px] shadow-md select-none`}
 			>
 				<div
 					className={`flex shrink-0 flex-col justify-around border-r border-[#444] ${usesGrasshopperBounds ? "p-0" : "px-2 py-2"}`}
@@ -110,12 +100,6 @@ export const GHComponentNode = memo(function GHComponentNode({
 			</div>
 
 			{inputs.map((input, index) => {
-				if (
-					simplifyPorts &&
-					!isHandleConnected(connectedHandles, "target", input.id)
-				) {
-					return null;
-				}
 				return (
 					<div
 						key={input.id}
@@ -134,37 +118,29 @@ export const GHComponentNode = memo(function GHComponentNode({
 							detached={usesGrasshopperBounds}
 						/>
 
-						{!simplifyPorts && (
-							<div
-								className={`${usesGrasshopperBounds ? "shrink-0 overflow-hidden" : "ml-1 min-w-0 flex-1 pr-2"} text-[10px]`}
-								style={
-									usesGrasshopperBounds
-										? {
-												marginLeft: input.labelOffset ?? 0,
-												width: input.labelWidth ?? inputWidth,
-											}
-										: undefined
-								}
-							>
-								<PortLabel
-									port={input}
-									align={usesGrasshopperBounds ? "center" : "right"}
-									style={{ color: palette.text }}
-									runtimeState={data.runtimeState ?? "normal"}
-								/>
-							</div>
-						)}
+						<div
+							className={`${usesGrasshopperBounds ? "shrink-0 overflow-hidden" : "ml-1 min-w-0 flex-1 pr-2"} text-[10px]`}
+							style={
+								usesGrasshopperBounds
+									? {
+											marginLeft: input.labelOffset ?? 0,
+											width: input.labelWidth ?? inputWidth,
+										}
+									: undefined
+							}
+						>
+							<PortLabel
+								port={input}
+								align={usesGrasshopperBounds ? "center" : "right"}
+								style={{ color: palette.text }}
+								runtimeState={data.runtimeState ?? "normal"}
+							/>
+						</div>
 					</div>
 				);
 			})}
 
 			{outputs.map((output, index) => {
-				if (
-					simplifyPorts &&
-					!isHandleConnected(connectedHandles, "source", output.id)
-				) {
-					return null;
-				}
 				return (
 					<div
 						key={output.id}
@@ -175,26 +151,24 @@ export const GHComponentNode = memo(function GHComponentNode({
 							transform: "translateY(-50%)",
 						}}
 					>
-						{!simplifyPorts && (
-							<div
-								className={`${usesGrasshopperBounds ? "shrink-0 overflow-hidden" : "mr-1 min-w-0"} text-[10px]`}
-								style={
-									usesGrasshopperBounds
-										? {
-												marginLeft: output.labelOffset ?? 0,
-												width: output.labelWidth ?? outputWidth,
-											}
-										: undefined
-								}
-							>
-								<PortLabel
-									port={output}
-									align={usesGrasshopperBounds ? "center" : "right"}
-									style={{ color: palette.text }}
-									runtimeState={data.runtimeState ?? "normal"}
-								/>
-							</div>
-						)}
+						<div
+							className={`${usesGrasshopperBounds ? "shrink-0 overflow-hidden" : "mr-1 min-w-0"} text-[10px]`}
+							style={
+								usesGrasshopperBounds
+									? {
+											marginLeft: output.labelOffset ?? 0,
+											width: output.labelWidth ?? outputWidth,
+										}
+									: undefined
+							}
+						>
+							<PortLabel
+								port={output}
+								align={usesGrasshopperBounds ? "center" : "right"}
+								style={{ color: palette.text }}
+								runtimeState={data.runtimeState ?? "normal"}
+							/>
+						</div>
 
 						<GHHandle
 							variant="detailed"

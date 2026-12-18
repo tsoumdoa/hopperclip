@@ -47,7 +47,6 @@ import {
 import {
 	buildConnectedHandleSet,
 	ConnectedHandlesContext,
-	LowDetailContext,
 } from "./flow-perf-context";
 import type { GHFlowCanvasProps, GHNode } from "../types/type";
 
@@ -354,7 +353,6 @@ export function GHFlowCanvas({ nodes, edges, focus }: GHFlowCanvasProps) {
 	const containerClass = [
 		"gh-canvas-container",
 		onlyRenderVisibleElements && "gh-canvas--large",
-		isLowDetail && "gh-canvas--low-detail",
 	]
 		.filter(Boolean)
 		.join(" ");
@@ -362,83 +360,79 @@ export function GHFlowCanvas({ nodes, edges, focus }: GHFlowCanvasProps) {
 	return (
 		<div className={containerClass} data-posthog-block>
 			<ConnectedHandlesContext.Provider value={connectedHandles}>
-				<LowDetailContext.Provider value={isLowDetail}>
-					<ReactFlow
-						nodes={isOverviewMode ? EMPTY_NODES : nodes}
-						edges={isOverviewMode ? EMPTY_EDGES : visibleEdges}
-						nodeTypes={nodeTypes}
-						edgeTypes={edgeTypes}
-						defaultEdgeOptions={DEFAULT_EDGE_OPTIONS}
-						fitView={!onlyRenderVisibleElements}
-						fitViewOptions={FIT_VIEW_OPTIONS}
-						minZoom={MIN_ZOOM}
-						maxZoom={MAX_ZOOM}
-						proOptions={PRO_OPTIONS}
-						forceColorMode="dark"
-						nodesDraggable={false}
-						nodesConnectable={false}
-						edgesReconnectable={false}
-						connectOnClick={false}
-						onlyRenderVisibleElements={onlyRenderVisibleElements}
-						onNodeClick={handleNodeClick}
-						onPaneClick={handlePaneClick}
-					>
-						<Background
-							variant={BackgroundVariant.Lines}
-							gap={50}
-							size={1}
-							bgColor="#cbc9c8"
-							color="#bbb8af"
+				<ReactFlow
+					nodes={isOverviewMode ? EMPTY_NODES : nodes}
+					edges={isOverviewMode ? EMPTY_EDGES : visibleEdges}
+					nodeTypes={nodeTypes}
+					edgeTypes={edgeTypes}
+					defaultEdgeOptions={DEFAULT_EDGE_OPTIONS}
+					fitView={!onlyRenderVisibleElements}
+					fitViewOptions={FIT_VIEW_OPTIONS}
+					minZoom={MIN_ZOOM}
+					maxZoom={MAX_ZOOM}
+					proOptions={PRO_OPTIONS}
+					forceColorMode="dark"
+					nodesDraggable={false}
+					nodesConnectable={false}
+					edgesReconnectable={false}
+					connectOnClick={false}
+					onlyRenderVisibleElements={onlyRenderVisibleElements}
+					onNodeClick={handleNodeClick}
+					onPaneClick={handlePaneClick}
+				>
+					<Background
+						variant={BackgroundVariant.Lines}
+						gap={50}
+						size={1}
+						bgColor="#cbc9c8"
+						color="#bbb8af"
+					/>
+					<GHCanvasOrigin />
+					{isOverviewMode && overviewScene && (
+						<GHOverviewCanvas
+							scene={overviewScene}
+							selectedNodeId={selectedNodeId}
 						/>
-						<GHCanvasOrigin />
-						{isOverviewMode && overviewScene && (
-							<GHOverviewCanvas
-								scene={overviewScene}
-								selectedNodeId={selectedNodeId}
-							/>
-						)}
-						<Controls
-							onFitView={
-								onlyRenderVisibleElements ? handleControlsFitView : undefined
+					)}
+					<Controls
+						onFitView={
+							onlyRenderVisibleElements ? handleControlsFitView : undefined
+						}
+					/>
+					<Panel position="top-right">
+						<button
+							type="button"
+							aria-pressed={revealHiddenWires}
+							title={
+								revealHiddenWires ? "Hide hidden wires" : "Reveal hidden wires"
 							}
-						/>
-						<Panel position="top-right">
-							<button
-								type="button"
-								aria-pressed={revealHiddenWires}
-								title={
-									revealHiddenWires
-										? "Hide hidden wires"
-										: "Reveal hidden wires"
-								}
-								onClick={handleToggleHiddenWires}
-								className="flex items-center gap-1.5 rounded border border-[#8d8b86] bg-[#e5e3de]/95 px-2.5 py-1.5 text-xs font-medium text-[#3f3f3c] shadow-sm transition-colors hover:bg-white"
-							>
-								{revealHiddenWires ? <EyeOff size={14} /> : <Eye size={14} />}
-								Hidden wires
-							</button>
+							onClick={handleToggleHiddenWires}
+							className="flex items-center gap-1.5 rounded border border-[#8d8b86] bg-[#e5e3de]/95 px-2.5 py-1.5 text-xs font-medium text-[#3f3f3c] shadow-sm transition-colors hover:bg-white"
+						>
+							{revealHiddenWires ? <EyeOff size={14} /> : <Eye size={14} />}
+							Hidden wires
+						</button>
+					</Panel>
+					{isOverviewMode && (
+						<Panel position="bottom-right">
+							<span className="pointer-events-none rounded border border-[#8d8b86]/70 bg-[#e5e3de]/90 px-2 py-1 text-[11px] font-medium text-[#4a4a46] shadow-sm">
+								Canvas overview · zoom in for labels
+							</span>
 						</Panel>
-						{isOverviewMode && (
-							<Panel position="bottom-right">
-								<span className="pointer-events-none rounded border border-[#8d8b86]/70 bg-[#e5e3de]/90 px-2 py-1 text-[11px] font-medium text-[#4a4a46] shadow-sm">
-									Canvas overview · zoom in for labels
-								</span>
-							</Panel>
-						)}
-						<LargeGraphViewportController
-							enabled={onlyRenderVisibleElements}
-							nodes={nodes}
-							overviewScene={overviewScene}
-							fitAllRef={fitAllRef}
-							screenToFlowRef={screenToFlowRef}
-						/>
-						<ZoomDetailSync
-							enabled={onlyRenderVisibleElements}
-							onChange={setIsLowDetail}
-						/>
-						<FocusOnNode focus={focus} overviewScene={overviewScene} />
-					</ReactFlow>
-				</LowDetailContext.Provider>
+					)}
+					<LargeGraphViewportController
+						enabled={onlyRenderVisibleElements}
+						nodes={nodes}
+						overviewScene={overviewScene}
+						fitAllRef={fitAllRef}
+						screenToFlowRef={screenToFlowRef}
+					/>
+					<ZoomDetailSync
+						enabled={onlyRenderVisibleElements}
+						onChange={setIsLowDetail}
+					/>
+					<FocusOnNode focus={focus} overviewScene={overviewScene} />
+				</ReactFlow>
 			</ConnectedHandlesContext.Provider>
 		</div>
 	);

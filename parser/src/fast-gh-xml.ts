@@ -40,13 +40,19 @@ function decodeXmlEntities(text: string): string {
 	const normalized = normalizeNewlines(text);
 	if (normalized.indexOf("&") === -1) return normalized;
 	return normalized.replace(ENTITY_REGEX, (match, hex, dec, named) => {
-		if (hex) {
-			const code = Number.parseInt(hex, 16);
-			return Number.isFinite(code) ? String.fromCodePoint(code) : match;
-		}
-		if (dec) {
-			const code = Number.parseInt(dec, 10);
-			return Number.isFinite(code) ? String.fromCodePoint(code) : match;
+		if (hex || dec) {
+			const code = Number.parseInt(hex ?? dec, hex ? 16 : 10);
+			if (!(
+				code === 9 ||
+				code === 10 ||
+				code === 13 ||
+				(code >= 32 && code <= 0xd7ff) ||
+				(code >= 0xe000 && code <= 0xfffd) ||
+				(code >= 0x10000 && code <= 0x10ffff)
+			)) {
+				throw new RangeError("Invalid XML character reference");
+			}
+			return String.fromCodePoint(code);
 		}
 		return NAMED_ENTITIES[named] ?? match;
 	});
@@ -55,7 +61,7 @@ function decodeXmlEntities(text: string): string {
 // Chunks whose inner subtrees are never read by parseGrasshopper.
 // We still strictly validate XML well-formedness inside them, but allocate
 // zero JS objects/strings for their descendants.
-const SKIPPED_DEEP_CHUNKS = new Set([
+export const SKIPPED_DEEP_CHUNKS = new Set([
 	"PersistentData",
 	"PanelProperties",
 	"ConverterData",
@@ -101,14 +107,23 @@ interface StackFrame {
 }
 
 /**
- * Single-pass, strict Grasshopper XML parser and validator.
+ * Single-pass Grasshopper XML scanner for extracting archive data.
  *
- * Replaces separate XMLValidator + fast-xml-parser passes by validating tag
+ * Extracts data after XMLValidator checks untrusted imports. Tracks tag
  * structure, collecting Archive comments, recording top-level Definition/chunks
  * source ranges for clipboard normalization, and skipping unused PersistentData
  * / Thumbnail / Preview subtrees without object allocation.
  */
 export function parseFastGhXml(xml: string): FastGhXmlResult {
+	try {
+		return scanGhXml(xml);
+	} catch (error) {
+		if (error instanceof RangeError) return { ok: false, error: error.message };
+		throw error;
+	}
+}
+
+function scanGhXml(xml: string): FastGhXmlResult {
 	const len = xml.length;
 	let pos = 0;
 
@@ -557,9 +572,7 @@ export function parseFastGhXml(xml: string): FastGhXmlResult {
 
 	return {
 		ok: true,
-		parsed: root as FastGhXmlResult extends { ok: true; parsed: infer P }
-			? P
-			: never,
+		parsed: root as ParsedXml,
 		outerChunksRange,
 		definitionChunkRange,
 	};

@@ -126,15 +126,6 @@ export type DuckerwebActions = {
 	setMatchByTypeGuid: (enabled: boolean) => void;
 };
 
-export type DuckerwebImportResult =
-	| {
-			ok: true;
-			parsedData: ParsedGrasshopper;
-			nodes: GHNode[];
-			edges: Edge[];
-	  }
-	| { ok: false; error: string };
-
 export type DuckerwebMainZoneProps = {
 	children: ReactNode;
 	onFileSelected: (file: File) => void;

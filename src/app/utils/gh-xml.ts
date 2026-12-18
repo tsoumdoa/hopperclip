@@ -1,3 +1,4 @@
+import { XMLValidator } from "fast-xml-parser";
 import { GhXml } from "../../types/types";
 import { parseFastGhXml, type SourceRange } from "parser/src/fast-gh-xml";
 import { parseGrasshopper, type ParsedXml } from "parser/src/parser";
@@ -62,7 +63,7 @@ function normalizeParsedGhXml(
  * unchanged, while file-only siblings such as Thumbnail are omitted.
  */
 export function normalizeGhXmlForClipboard(xml: string): string {
-	const fast = parseFastGhXml(xml);
+	const fast = scanValidatedXml(xml);
 	if (!fast.ok) return xml;
 	return normalizeParsedGhXml(
 		xml,
@@ -70,6 +71,29 @@ export function normalizeGhXmlForClipboard(xml: string): string {
 		fast.outerChunksRange,
 		fast.definitionChunkRange
 	);
+}
+
+export function hasDefinitionObjects(parsedFromXml: {
+	Archive?: GhXmlArchive;
+}) {
+	const archiveChunks = parsedFromXml.Archive?.chunks?.chunk ?? [];
+	const definition = archiveChunks.find(
+		(chunk) =>
+			chunk.name === "Clipboard" ||
+			chunk.name === "Definition" ||
+			chunk.name === "Archive"
+	);
+	const definitionObjects = definition?.chunks?.chunk?.find(
+		(chunk) => chunk.name === "DefinitionObjects"
+	);
+	return !!definitionObjects;
+}
+
+function scanValidatedXml(xml: string) {
+	const validation = XMLValidator.validate(xml);
+	if (validation !== true)
+		return { ok: false as const, error: validation.err.msg };
+	return parseFastGhXml(xml);
 }
 
 function validateParsedGhXml(parsedFromXml: {
@@ -91,17 +115,7 @@ function validateParsedGhXml(parsedFromXml: {
 		};
 	}
 
-	const archiveChunks = parsedFromXml.Archive?.chunks?.chunk ?? [];
-	const definition = archiveChunks.find(
-		(chunk) =>
-			chunk.name === "Clipboard" ||
-			chunk.name === "Definition" ||
-			chunk.name === "Archive"
-	);
-	const definitionObjects = definition?.chunks?.chunk?.find(
-		(chunk) => chunk.name === "DefinitionObjects"
-	);
-	if (!definition || !definitionObjects) {
+	if (!hasDefinitionObjects(parsedFromXml)) {
 		return {
 			isValid: false as const,
 			errorMsg: "Grasshopper archive is missing DefinitionObjects",
@@ -114,7 +128,7 @@ function validateParsedGhXml(parsedFromXml: {
 }
 
 export function validateGhXml(xml: string) {
-	const fast = parseFastGhXml(xml);
+	const fast = scanValidatedXml(xml);
 	if (!fast.ok) {
 		return {
 			isValid: false,
@@ -139,13 +153,13 @@ export type ValidateAndParseGhXmlResult =
 
 /**
  * Validates, optionally normalizes for clipboard export, and parses a
- * Grasshopper XML archive in a single pass instead of reparsing once per step.
+ * Grasshopper XML archive without rebuilding the archive tree at each step.
  */
 export function validateAndParseGhXml(
 	xml: string,
 	options: { normalize?: boolean; includeVisuals?: boolean } = {}
 ): ValidateAndParseGhXmlResult {
-	const fast = parseFastGhXml(xml);
+	const fast = scanValidatedXml(xml);
 	if (!fast.ok) {
 		return {
 			ok: false,

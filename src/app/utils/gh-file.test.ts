@@ -145,7 +145,7 @@ test.each(["007", "1e3", "true", "false"])(
 	}
 );
 
-test("validateAndParseGhXml normalizes, validates, and parses in a single pass", () => {
+test("validateAndParseGhXml normalizes, validates, and parses with one archive tree", () => {
 	const clipboard = readFileSync(
 		"parser/sand/xmls/csharp-component.xml",
 		"utf8"
@@ -190,4 +190,22 @@ test("decodeAndParseGhFileBuffer decodes native binary .gh archives directly wit
 	expect(direct.parsedData).toEqual(
 		buildGhJson(legacyXml, { includeVisuals: true })
 	);
+});
+
+test.each([
+	'<extra name="x" name="y"/>',
+	"<extra>A & B</extra>",
+	"<extra>&#x110000;</extra>",
+	"<extra>&#55296;</extra>",
+	"<extra>&#0;</extra>",
+])("rejects malformed XML without throwing: %s", (fragment) => {
+	const xml = readFileSync(
+		"parser/sand/xmls/csharp-component.xml",
+		"utf8"
+	).replace("</Archive>", fragment + "</Archive>");
+	expect(validateGhXml(xml).isValid).toBe(false);
+	expect(validateAndParseGhXml(xml)).toMatchObject({
+		ok: false,
+		kind: "validation",
+	});
 });

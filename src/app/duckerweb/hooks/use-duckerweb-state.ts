@@ -1,9 +1,6 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import type { ParsedGrasshopper } from "parser/src/types";
-import { validateAndParseGhXml } from "../../utils/gh-xml";
-import { GhFileError } from "../../utils/gh-file";
-import { generateFlowData } from "../gh-flow-generator";
 import { formatOverlapRejection, type DiffMatchMode } from "../gh-diff";
 import {
 	computeDuckerwebDiffInWorker,
@@ -13,39 +10,12 @@ import {
 } from "../../lib/gh-flow-worker";
 import type {
 	DuckerwebActions,
-	DuckerwebImportResult,
 	DuckerwebState,
 	GHDiffResult,
 	GHNode,
 	ViewMode,
 } from "../types/type";
 import type { Edge } from "@xyflow/react";
-
-export function prepareDuckerwebImport(
-	xml: string,
-	source: "clipboard" | "file"
-): DuckerwebImportResult {
-	const result = validateAndParseGhXml(xml, { includeVisuals: true });
-
-	if (!result.ok) {
-		return {
-			ok: false,
-			error:
-				result.kind === "validation"
-					? `${source === "file" ? "Selected" : "Pasted"} GhXml is not valid: \n${result.errorMsg}`
-					: `Failed to parse XML: ${result.errorMsg}`,
-		};
-	}
-
-	const flowData = generateFlowData(result.parsedData);
-
-	return {
-		ok: true,
-		parsedData: result.parsedData,
-		nodes: flowData.nodes as GHNode[],
-		edges: flowData.edges,
-	};
-}
 
 export function resolveDuckerwebPasteTarget(
 	viewMode: ViewMode
@@ -105,14 +75,19 @@ type DuckerwebAction =
 	// Clear the diff errors before a new comparison paste/file read begins.
 	| { type: "comparisonStart" }
 	| { type: "comparisonError"; message: string }
-	| { type: "startComparisonView"; name?: string }
 	| {
 			type: "comparisonApplied";
+			name: string;
 			after: ParsedGrasshopper;
 			result: GHDiffResult;
 			notice: string;
 	  }
-	| { type: "comparisonRejected"; after: ParsedGrasshopper; message: string }
+	| {
+			type: "comparisonRejected";
+			name: string;
+			after: ParsedGrasshopper;
+			message: string;
+	  }
 	| { type: "clearComparison" }
 	| { type: "setViewMode"; value: SetStateAction<ViewMode> }
 	| { type: "setMatchByTypeGuid"; enabled: boolean }
@@ -163,16 +138,11 @@ function duckerwebReducer(
 				comparisonRejected: false,
 				isDiffing: false,
 			};
-		case "startComparisonView":
-			return {
-				...state,
-				comparisonFileName: action.name ?? DEFAULT_FILE_NAME,
-				viewMode: "diff",
-			};
 		case "comparisonApplied":
 			return {
 				...state,
 				comparisonData: action.after,
+				comparisonFileName: action.name,
 				comparisonRejected: false,
 				diffResult: action.result,
 				diffNotice: action.notice,
@@ -184,6 +154,7 @@ function duckerwebReducer(
 				...state,
 				comparisonRejected: true,
 				comparisonData: action.after,
+				comparisonFileName: action.name,
 				diffResult: null,
 				diffNotice: "",
 				diffError: action.message,
@@ -222,7 +193,7 @@ export function useDuckerwebState(): {
 	actions: DuckerwebActions;
 } {
 	const [state, dispatch] = useReducer(duckerwebReducer, initialState);
-	const { parsedData, comparisonData } = state;
+	const { parsedData, comparisonData, comparisonFileName, isDiffing } = state;
 
 	const activeRequest = useRef(0);
 	const activeComparisonRequest = useRef(0);
@@ -262,6 +233,7 @@ export function useDuckerwebState(): {
 		async (
 			before: ParsedGrasshopper,
 			after: ParsedGrasshopper,
+			name: string,
 			mode: DiffMatchMode,
 			requestId: number,
 			signal: AbortSignal
@@ -277,6 +249,7 @@ export function useDuckerwebState(): {
 				if (!resolution.result) {
 					dispatch({
 						type: "comparisonRejected",
+						name,
 						after,
 						message: formatOverlapRejection(
 							resolution.overlap,
@@ -287,6 +260,7 @@ export function useDuckerwebState(): {
 				}
 				dispatch({
 					type: "comparisonApplied",
+					name,
 					after,
 					result: resolution.result,
 					notice: resolution.fellBackToType
@@ -401,10 +375,11 @@ export function useDuckerwebState(): {
 					dispatch({ type: "comparisonError", message: result.error });
 					return;
 				}
-				dispatch({ type: "startComparisonView", name });
+
 				await applyComparisonResult(
 					parsedData,
 					result.parsedData,
+					name ?? DEFAULT_FILE_NAME,
 					matchModeRef.current,
 					requestId,
 					signal
@@ -493,12 +468,9 @@ export function useDuckerwebState(): {
 				}
 				dispatch({
 					type: "importError",
-					message:
-						err instanceof GhFileError
-							? err.message
-							: `Failed to import ${file ? `"${file.name}"` : "definition"}: \n${
-									err instanceof Error ? err.message : String(err)
-								}`,
+					message: `Failed to import ${file ? `"${file.name}"` : "definition"}: \n${
+						err instanceof Error ? err.message : String(err)
+					}`,
 				});
 			}
 		},
@@ -564,10 +536,11 @@ export function useDuckerwebState(): {
 					dispatch({ type: "comparisonError", message: result.error });
 					return;
 				}
-				dispatch({ type: "startComparisonView", name: file.name });
+
 				await applyComparisonResult(
 					parsedData,
 					result.parsedData,
+					file.name,
 					matchModeRef.current,
 					requestId,
 					signal
@@ -581,12 +554,9 @@ export function useDuckerwebState(): {
 				}
 				dispatch({
 					type: "comparisonError",
-					message:
-						err instanceof GhFileError
-							? err.message
-							: `Failed to read file "${file.name}": \n${
-									err instanceof Error ? err.message : String(err)
-								}`,
+					message: `Failed to read file "${file.name}": \n${
+						err instanceof Error ? err.message : String(err)
+					}`,
 				});
 			}
 		},
@@ -606,6 +576,7 @@ export function useDuckerwebState(): {
 
 	const setMatchByTypeGuid = useCallback(
 		(enabled: boolean) => {
+			if (isDiffing) return;
 			matchModeRef.current = enabled ? "type" : "instance";
 			dispatch({ type: "setMatchByTypeGuid", enabled });
 			if (!parsedData || !comparisonData) {
@@ -616,12 +587,20 @@ export function useDuckerwebState(): {
 			void applyComparisonResult(
 				parsedData,
 				comparisonData,
+				comparisonFileName,
 				enabled ? "type" : "instance",
 				requestId,
 				signal
 			);
 		},
-		[applyComparisonResult, beginComparisonRequest, comparisonData, parsedData]
+		[
+			applyComparisonResult,
+			beginComparisonRequest,
+			comparisonData,
+			comparisonFileName,
+			isDiffing,
+			parsedData,
+		]
 	);
 
 	const actions = useMemo<DuckerwebActions>(

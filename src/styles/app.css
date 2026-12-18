@@ -229,12 +229,6 @@
 		transition: none;
 	}
 
-	.gh-canvas--low-detail .react-flow__node,
-	.gh-canvas--low-detail .react-flow__node * {
-		box-shadow: none !important;
-		transition: none !important;
-	}
-
 	/* A card saved in this tab: fade in, hold a sky ring, then let it go.
 	   Duration matches CARD_ARRIVAL_MS in src/app/utils/new-card.ts. */
 	.gh-card-arrive {

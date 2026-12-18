@@ -1,3 +1,4 @@
+import { SKIPPED_DEEP_CHUNKS } from "parser/src/fast-gh-xml";
 import { Inflate } from "pako";
 import type { ParsedXml } from "parser/src/parser";
 import { MAX_DECOMPRESSED_GH_XML_BYTES } from "@/types/types";
@@ -768,14 +769,6 @@ function ghItemToParsedXmlItem(item: GhItem): Record<string, unknown> {
 	return out;
 }
 
-const SKIPPED_BINARY_CHUNKS = new Set([
-	"PersistentData",
-	"PanelProperties",
-	"ConverterData",
-	"Gradient",
-	"Grip",
-]);
-
 function ghChunkToParsedXmlChunk(
 	chunk: GhChunk,
 	depth: number
@@ -793,7 +786,7 @@ function ghChunkToParsedXmlChunk(
 	if (chunk.chunks.length > 0) {
 		const children: Record<string, unknown>[] = [];
 		for (const child of chunk.chunks) {
-			if (depth >= 2 && SKIPPED_BINARY_CHUNKS.has(child.name)) continue;
+			if (depth >= 2 && SKIPPED_DEEP_CHUNKS.has(child.name)) continue;
 			children.push(ghChunkToParsedXmlChunk(child, depth + 1));
 		}
 		if (children.length > 0) {

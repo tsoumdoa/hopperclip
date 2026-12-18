@@ -48,16 +48,10 @@ export function isHandleConnected(
 export const ConnectedHandlesContext =
 	createContext<ReadonlySet<string> | null>(null);
 
-export const LowDetailContext = createContext<boolean>(false);
-
 export function useIsHandleConnected(
 	type: "source" | "target",
 	id: string | undefined
 ): boolean {
 	const connectedHandles = useContext(ConnectedHandlesContext);
 	return isHandleConnected(connectedHandles, type, id);
-}
-
-export function useIsLowDetail(): boolean {
-	return useContext(LowDetailContext);
 }

@@ -1,13 +1,9 @@
-import { memo, useContext, useState } from "react";
+import { memo, useState } from "react";
 import { Check, Code2, Copy } from "lucide-react";
 import type { GHNodeProps, Port, ScriptData } from "../types/type";
 import { HANDLE_SIZE } from "./constants";
 import { GHHandle } from "./Handle";
-import {
-	ConnectedHandlesContext,
-	isHandleConnected,
-	useIsLowDetail,
-} from "./flow-perf-context";
+
 import { runtimePalette } from "../lib/runtime-palette";
 import { useHighlightedCode } from "../lib/use-highlighted-code";
 import {
@@ -70,12 +66,7 @@ function ScriptCodeViewer({ script }: { script: ScriptData }) {
 	);
 }
 
-export const GHScriptNode = memo(function GHScriptNode({
-	data,
-	selected,
-}: GHNodeProps) {
-	const isLowDetail = useIsLowDetail();
-	const connectedHandles = useContext(ConnectedHandlesContext);
+export const GHScriptNode = memo(function GHScriptNode({ data }: GHNodeProps) {
 	const inputs = data.inputs ?? [];
 	const outputs = data.outputs ?? [];
 	const [dialogOpen, setDialogOpen] = useState(false);
@@ -84,7 +75,6 @@ export const GHScriptNode = memo(function GHScriptNode({
 	const inputWidth = getComputedSideWidth(inputs, data.inputWidth);
 	const outputWidth = getComputedSideWidth(outputs, data.outputWidth);
 	const bounded = data.usesGrasshopperBounds === true;
-	const simplifyPorts = isLowDetail && bounded;
 	const palette = runtimePalette(
 		data.runtimeState ?? "normal",
 		data.accentColor
@@ -96,9 +86,7 @@ export const GHScriptNode = memo(function GHScriptNode({
 				className={`relative overflow-visible ${bounded ? "h-full w-full" : ""}`}
 			>
 				<div
-					className={`relative flex overflow-hidden rounded-sm border font-sans text-[10px] shadow-md select-none ${bounded ? "h-full w-full" : ""} ${
-						selected ? "border-[#444]" : "border-[#444]"
-					}`}
+					className={`relative flex overflow-hidden rounded-sm border font-sans text-[10px] shadow-md select-none ${bounded ? "h-full w-full" : ""} border-[#444]`}
 				>
 					<div
 						className={`flex shrink-0 flex-col justify-around border-r border-[#444] ${bounded ? "p-0" : "px-2 py-2"}`}
@@ -142,27 +130,19 @@ export const GHScriptNode = memo(function GHScriptNode({
 					</div>
 				</div>
 
-				{!isLowDetail && (
-					<button
-						type="button"
-						onClick={(e) => {
-							e.stopPropagation();
-							setDialogOpen(true);
-						}}
-						className="absolute -top-2 -right-2 z-10 flex h-5 w-5 items-center justify-center rounded-full border border-neutral-400 bg-neutral-700 text-neutral-200 shadow-sm transition-colors hover:bg-neutral-600 hover:text-white"
-						title="View script code"
-					>
-						<Code2 className="h-3 w-3" />
-					</button>
-				)}
+				<button
+					type="button"
+					onClick={(e) => {
+						e.stopPropagation();
+						setDialogOpen(true);
+					}}
+					className="absolute -top-2 -right-2 z-10 flex h-5 w-5 items-center justify-center rounded-full border border-neutral-400 bg-neutral-700 text-neutral-200 shadow-sm transition-colors hover:bg-neutral-600 hover:text-white"
+					title="View script code"
+				>
+					<Code2 className="h-3 w-3" />
+				</button>
 
 				{inputs.map((input, index) => {
-					if (
-						simplifyPorts &&
-						!isHandleConnected(connectedHandles, "target", input.id)
-					) {
-						return null;
-					}
 					return (
 						<div
 							key={input.id}
@@ -181,37 +161,29 @@ export const GHScriptNode = memo(function GHScriptNode({
 								detached={bounded}
 							/>
 
-							{!simplifyPorts && (
-								<div
-									className={`${bounded ? "shrink-0 overflow-hidden" : "ml-1 min-w-0 flex-1 pr-2"} text-[10px]`}
-									style={
-										bounded
-											? {
-													marginLeft: input.labelOffset ?? 0,
-													width: input.labelWidth ?? inputWidth,
-												}
-											: undefined
-									}
-								>
-									<PortLabel
-										port={input}
-										align={bounded ? "center" : "right"}
-										style={{ color: palette.text }}
-										runtimeState={data.runtimeState ?? "normal"}
-									/>
-								</div>
-							)}
+							<div
+								className={`${bounded ? "shrink-0 overflow-hidden" : "ml-1 min-w-0 flex-1 pr-2"} text-[10px]`}
+								style={
+									bounded
+										? {
+												marginLeft: input.labelOffset ?? 0,
+												width: input.labelWidth ?? inputWidth,
+											}
+										: undefined
+								}
+							>
+								<PortLabel
+									port={input}
+									align={bounded ? "center" : "right"}
+									style={{ color: palette.text }}
+									runtimeState={data.runtimeState ?? "normal"}
+								/>
+							</div>
 						</div>
 					);
 				})}
 
 				{outputs.map((output, index) => {
-					if (
-						simplifyPorts &&
-						!isHandleConnected(connectedHandles, "source", output.id)
-					) {
-						return null;
-					}
 					return (
 						<div
 							key={output.id}
@@ -222,26 +194,24 @@ export const GHScriptNode = memo(function GHScriptNode({
 								transform: "translateY(-50%)",
 							}}
 						>
-							{!simplifyPorts && (
-								<div
-									className={`${bounded ? "shrink-0 overflow-hidden" : "mr-1 min-w-0"} text-[10px]`}
-									style={
-										bounded
-											? {
-													marginLeft: output.labelOffset ?? 0,
-													width: output.labelWidth ?? outputWidth,
-												}
-											: undefined
-									}
-								>
-									<PortLabel
-										port={output}
-										align={bounded ? "center" : "right"}
-										style={{ color: palette.text }}
-										runtimeState={data.runtimeState ?? "normal"}
-									/>
-								</div>
-							)}
+							<div
+								className={`${bounded ? "shrink-0 overflow-hidden" : "mr-1 min-w-0"} text-[10px]`}
+								style={
+									bounded
+										? {
+												marginLeft: output.labelOffset ?? 0,
+												width: output.labelWidth ?? outputWidth,
+											}
+										: undefined
+								}
+							>
+								<PortLabel
+									port={output}
+									align={bounded ? "center" : "right"}
+									style={{ color: palette.text }}
+									runtimeState={data.runtimeState ?? "normal"}
+								/>
+							</div>
 
 							<GHHandle
 								variant="detailed"

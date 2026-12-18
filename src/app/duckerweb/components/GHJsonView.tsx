@@ -63,7 +63,14 @@ function VirtualizedJsonView({ json }: { json: string }) {
 	const scrollRef = useRef<HTMLDivElement>(null);
 	const [scrollTop, setScrollTop] = useState(0);
 	const [viewportHeight, setViewportHeight] = useState(640);
-	const [copied, setCopied] = useState(false);
+	const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">(
+		"idle"
+	);
+	useEffect(() => {
+		if (copyStatus === "idle") return;
+		const timer = setTimeout(() => setCopyStatus("idle"), 2000);
+		return () => clearTimeout(timer);
+	}, [copyStatus]);
 
 	useEffect(() => {
 		const el = scrollRef.current;
@@ -85,12 +92,14 @@ function VirtualizedJsonView({ json }: { json: string }) {
 		if (el) setScrollTop(el.scrollTop);
 	}, []);
 
-	const handleCopy = useCallback(() => {
-		navigator.clipboard.writeText(json).then(() => {
-			setCopied(true);
-			setTimeout(() => setCopied(false), 1500);
-		});
-	}, [json]);
+	const handleCopy = async () => {
+		try {
+			await navigator.clipboard.writeText(json);
+			setCopyStatus("copied");
+		} catch {
+			setCopyStatus("failed");
+		}
+	};
 
 	const { start, end } = computeJsonVisibleRange(
 		scrollTop,
@@ -116,7 +125,7 @@ function VirtualizedJsonView({ json }: { json: string }) {
 					onClick={handleCopy}
 					className="inline-flex items-center gap-1.5 rounded-md border border-neutral-700 bg-neutral-900/70 px-2.5 py-1 text-xs font-medium text-neutral-200 transition-colors hover:border-neutral-600 hover:text-white"
 				>
-					{copied ? (
+					{copyStatus === "copied" ? (
 						<>
 							<Check className="h-3.5 w-3.5 text-green-400" aria-hidden />
 							Copied
@@ -124,7 +133,7 @@ function VirtualizedJsonView({ json }: { json: string }) {
 					) : (
 						<>
 							<Copy className="h-3.5 w-3.5" aria-hidden />
-							Copy JSON
+							{copyStatus === "failed" ? "Copy failed — retry" : "Copy JSON"}
 						</>
 					)}
 				</button>

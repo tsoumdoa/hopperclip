@@ -8,7 +8,11 @@ import {
 	grasshopperBinaryToXml,
 	inflateGrasshopperBinary,
 } from "./gh-binary";
-import { normalizeGhXmlForClipboard, validateAndParseGhXml } from "./gh-xml";
+import {
+	hasDefinitionObjects,
+	normalizeGhXmlForClipboard,
+	validateAndParseGhXml,
+} from "./gh-xml";
 
 export type GhFileKind = "gh" | "ghx" | "unknown";
 
@@ -77,7 +81,11 @@ async function decompressGhBytes(buffer: ArrayBuffer, filename: string) {
 	}
 }
 
-async function decodeGhFile(buffer: ArrayBuffer, filename: string) {
+async function decodeGhFile<T>(
+	buffer: ArrayBuffer,
+	filename: string,
+	decodeBinary: (bytes: Uint8Array) => T
+) {
 	const bytes = await decompressGhBytes(buffer, filename);
 	const plainText = new TextDecoder("utf-8").decode(bytes);
 	if (looksLikeXml(plainText)) {
@@ -100,7 +108,7 @@ async function decodeGhFile(buffer: ArrayBuffer, filename: string) {
 	}
 
 	try {
-		return grasshopperBinaryToXml(inflated);
+		return decodeBinary(inflated);
 	} catch (err) {
 		if (err instanceof GhSizeError) {
 			throw new GhFileError(err.message, "too-large");
@@ -141,7 +149,7 @@ export async function decodeGhFileBufferToRawXml(
 		return decodeUtf8(new Uint8Array(buffer), fileName, kind);
 	}
 
-	return decodeGhFile(buffer, fileName);
+	return decodeGhFile(buffer, fileName, grasshopperBinaryToXml);
 }
 
 export type DecodedAndParsedGhFileResult =
@@ -186,51 +194,16 @@ export async function decodeAndParseGhFileBuffer(
 		});
 	}
 
-	const bytes = await decompressGhBytes(buffer, fileName);
-	const plainText = new TextDecoder("utf-8").decode(bytes);
-	if (looksLikeXml(plainText)) {
-		const rawXml = decodeUtf8(bytes, fileName, "gh");
-		return validateAndParseGhXml(rawXml, {
-			normalize: true,
-			includeVisuals: true,
-		});
-	}
-
-	let inflated: Uint8Array;
+	const archive = await decodeGhFile(
+		buffer,
+		fileName,
+		grasshopperBinaryToArchive
+	);
+	if (typeof archive === "string")
+		return validateAndParseGhXml(archive, { normalize: true });
 	try {
-		inflated = inflateGrasshopperBinary(bytes.buffer as ArrayBuffer);
-	} catch (err) {
-		if (err instanceof GhSizeError) {
-			throw new GhFileError(err.message, "too-large");
-		}
-		return validateAndParseGhXml(plainText, {
-			normalize: true,
-			includeVisuals: true,
-		});
-	}
-
-	const inflatedText = new TextDecoder("utf-8").decode(inflated);
-	if (looksLikeXml(inflatedText)) {
-		const rawXml = decodeUtf8(inflated, fileName, "gh");
-		return validateAndParseGhXml(rawXml, {
-			normalize: true,
-			includeVisuals: true,
-		});
-	}
-
-	try {
-		const { xml, parsedXml } = grasshopperBinaryToArchive(inflated);
-		const archiveChunks = parsedXml.Archive?.chunks?.chunk ?? [];
-		const definition = archiveChunks.find(
-			(chunk) =>
-				chunk.name === "Clipboard" ||
-				chunk.name === "Definition" ||
-				chunk.name === "Archive"
-		);
-		const definitionObjects = definition?.chunks?.chunk?.find(
-			(chunk) => chunk.name === "DefinitionObjects"
-		);
-		if (!definition || !definitionObjects) {
+		const { xml, parsedXml } = archive;
+		if (!hasDefinitionObjects(parsedXml)) {
 			return {
 				ok: false,
 				kind: "validation",
